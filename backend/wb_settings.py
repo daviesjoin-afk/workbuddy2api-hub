@@ -4831,11 +4831,24 @@ def _clean_slot_entry(entry, fallback_id=None):
         probed_at = int(entry.get("probed_at") or 0)
     except (TypeError, ValueError):
         probed_at = 0
+    raw_max = entry.get("max_accounts")
+    max_accounts = 0
+    if raw_max is not None and not isinstance(raw_max, bool):
+        try:
+            if isinstance(raw_max, float) and not raw_max.is_integer():
+                raise ValueError("not an integer")
+            parsed_max = (int(raw_max.strip())
+                          if isinstance(raw_max, str) else int(raw_max))
+            if parsed_max > 0:
+                max_accounts = min(parsed_max, 10000)
+        except (TypeError, ValueError):
+            max_accounts = 0
     return {
         "id": slot_id,
         "name": str(entry.get("name") or "").strip(),
         "url": url,
         "enabled": entry.get("enabled", True) is not False,
+        "max_accounts": max_accounts,
         "ip": str(entry.get("ip") or "").strip(),
         "country": str(entry.get("country") or "").strip(),
         "country_code": str(entry.get("country_code") or "").strip().upper(),

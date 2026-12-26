@@ -328,6 +328,19 @@ def accounts_daily_chat_web(app, payload):
     return _daily_chat_retired_reply(app)
 
 
+def _external_slot_bound_count(app, slot_id):
+    slot_id = str(slot_id or "").strip()
+    if not slot_id:
+        return 0
+    try:
+        return sum(
+            1 for a in wb_codearts.pool_for(app.ACCOUNTS_DIR).accounts
+            if a.proxy_slot == slot_id and not a.disabled
+        )
+    except Exception:
+        return 0
+
+
 def accounts_login_start(app, handler, payload):
     platform = payload.get("platform") or "CLI"
     target_realm = payload.get("realm") or app.CURRENT_REALM
@@ -335,6 +348,7 @@ def accounts_login_start(app, handler, payload):
     if slot_id is not None and not isinstance(slot_id, str):
         return handler._error(400, "proxySlot must be a string", "invalid_request_error")
     taken = set()
+    slot_counts = None
     if slot_id == wb_accounts.LOGIN_SLOT_AUTO:
         # "auto" must not hand out a slot a CodeArts account already uses.
         try:
@@ -342,9 +356,20 @@ def accounts_login_start(app, handler, payload):
                      if a.proxy_slot}
         except Exception as exc:
             app.log("login auto proxy slot: CodeArts bindings unavailable (%s)" % exc)
+    elif isinstance(slot_id, str) and slot_id.strip():
+        ext = _external_slot_bound_count(app, slot_id.strip())
+        if ext > 0:
+            slot_counts = {slot_id.strip(): ext}
     try:
-        started = app.POOL.start_login(realm=target_realm, platform=platform,
-                                   proxy_slot=slot_id, taken_slots=taken)
+        start_kwargs = {
+            "realm": target_realm,
+            "platform": platform,
+            "proxy_slot": slot_id,
+            "taken_slots": taken,
+        }
+        if slot_counts:
+            start_kwargs["slot_counts"] = slot_counts
+        started = app.POOL.start_login(**start_kwargs)
     except wb_accounts.LoginProxySlotError as exc:
         return handler._error(400, str(exc), "invalid_request_error")
     except wb_accounts.TLSVerifyError as exc:
@@ -648,7 +673,14 @@ def accounts_set(app, payload):
     # without restating the others; at least one must be present.
     updated = None
     if "proxySlot" in payload:
-        updated = app.POOL.set_proxy_slot(uid, payload.get("proxySlot"))
+        target_slot = str(payload.get("proxySlot") or "").strip()
+        extra_bound = _external_slot_bound_count(app, target_slot) if target_slot else 0
+        try:
+            updated = app.POOL.set_proxy_slot(
+                uid, payload.get("proxySlot"), extra_bound=extra_bound
+            )
+        except wb_accounts.ProxySlotFullError as exc:
+            raise AccountRequestError(409, str(exc), "proxy_slot_full")
         if updated is None:
             raise AccountRequestError(404, "no such account")
         app.log("account %s proxy slot set to %s"
@@ -660,11 +692,20 @@ def accounts_set(app, payload):
         app.log("account %s proxy set to %s"
             % (uid[:8], updated.get("proxy") or "(direct)"))
     if "enabled" in payload:
-        updated = app.POOL.set_enabled(uid, bool(payload.get("enabled")))
+        enabling = bool(payload.get("enabled"))
+        extra_bound = 0
+        if enabling:
+            existing_acct = app.POOL.get(uid)
+            if existing_acct is not None and existing_acct.proxy_slot:
+                extra_bound = _external_slot_bound_count(app, existing_acct.proxy_slot)
+        try:
+            updated = app.POOL.set_enabled(uid, enabling, extra_bound=extra_bound)
+        except wb_accounts.ProxySlotFullError as exc:
+            raise AccountRequestError(409, str(exc), "proxy_slot_full")
         if updated is None:
             raise AccountRequestError(404, "no such account")
         app.log("account %s %s"
-            % (uid[:8], "enabled" if payload.get("enabled") else "disabled"))
+            % (uid[:8], "enabled" if enabling else "disabled"))
     if "tasksEnabled" in payload:
         updated = app.POOL.set_tasks_enabled(uid, bool(payload.get("tasksEnabled")))
         if updated is None:

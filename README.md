@@ -202,10 +202,15 @@ export PYTHONPATH=backend   # PowerShell: $env:PYTHONPATH = "backend"
 python -X utf8 tests/run_all.py
 ```
 
-- 406 个套件：307 个 Python + 99 个 JS（`node` 须在 `PATH` 上）。
+- 408 个套件：308 个 Python + 100 个 JS（`node` 须在 `PATH` 上）。
 - 完整版本更新历史请参阅 [**docs/CHANGELOG.md**](https://github.com/niyouqianma/workbuddy2api-hub/blob/main/docs/CHANGELOG.md)。
 
 ---
+
+### Unreleased
+
+- **代理槽单槽绑定上限（一号一 IP 独占）、快捷新增与国内出口探测兜底**：代理槽新增可选 `max_accounts` 字段（默认 `0` 不限，设为 `1` 即 1 对 1 独占），手动换槽、重新启用、批量启停、登录选槽与一键「分配代理」均严格遵守剩余名额；`probe_proxy_exit()` 在 `api.ipify.org` 不可达时自动回退国内可达 IP 接口，使国内家宽/国内代理点击「测试」也能正常探测出口；代理槽表底部新增 `+ 新增槽位` 快捷按钮与代理密码掩码切换。
+- **Per-slot proxy binding caps (1-to-1 exclusivity), quick-add UX, and China exit-probe fallback**: Proxy slots gain an optional `max_accounts` field (default `0` unlimited; `1` enforces strict 1-IP-per-account exclusivity) enforced atomically across manual binding, re-enabling, bulk enable, OAuth login selection, and batch auto-assignment; `probe_proxy_exit()` falls back to China-reachable IP echo endpoints when `api.ipify.org` is unreachable; the proxy slot table adds a bottom `+ Add slot` button and credential-masking toggle.
 
 ### v2.8.9
 

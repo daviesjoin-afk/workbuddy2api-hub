@@ -2,6 +2,7 @@
 
 import wb_layout
 import http.client
+import ipaddress
 import json
 import os
 import random
@@ -905,17 +906,73 @@ def _proxy_port_range():
     return range(17901, 17911)
 
 
+_PROXY_EXIT_PROBE_URLS = (
+    ("https://api.ipify.org", "plain"),
+    ("https://myip.ipip.net", "regex"),
+    ("http://ip.3322.net", "plain"),
+)
+_PROXY_EXIT_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def _extract_probe_ip(text, mode):
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if mode == "plain":
+        try:
+            return str(ipaddress.ip_address(raw))
+        except ValueError:
+            return ""
+    for match in _PROXY_EXIT_IPV4_RE.finditer(raw):
+        candidate = match.group(0)
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            continue
+    return ""
+
+
 def probe_proxy_exit(proxy_url, timeout=12):
-    """Return (exit_ip, error) for one proxy URL."""
+    """Return (exit_ip, error) for one proxy URL.
+
+    Tries api.ipify.org first (original path) and falls back to China-reachable
+    IP echo endpoints when the primary endpoint fails (e.g. Cloudflare blocked
+    on China residential lines).
+    """
     try:
         opener = wb_accounts.opener_for_proxy(proxy_url)
         if opener is None:
             return "", "empty proxy url"
-        req = urllib.request.Request("https://api.ipify.org", method="GET")
-        with opener.open(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", "replace").strip(), ""
     except Exception as exc:
         return "", str(exc)[:160]
+    deadline = time.monotonic() + max(1.0, float(timeout or 12))
+    first_error = ""
+    for idx, (url, mode) in enumerate(_PROXY_EXIT_PROBE_URLS):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.2:
+            break
+        per_timeout = min(float(timeout or 12), remaining)
+        try:
+            headers = {} if idx == 0 else {"User-Agent": "curl/8.0"}
+            req = urllib.request.Request(url, method="GET", headers=headers)
+            with opener.open(req, timeout=per_timeout) as resp:
+                body = resp.read(512).decode("utf-8", "replace")
+            ip_str = _extract_probe_ip(body, mode)
+            if ip_str:
+                return ip_str, ""
+            if not first_error:
+                first_error = "invalid ip response from %s" % url
+        except urllib.error.HTTPError as exc:
+            err = str(exc)[:160]
+            if not first_error:
+                first_error = err
+            if exc.code == 407:
+                return "", err
+        except Exception as exc:
+            err = str(exc)[:160]
+            if not first_error:
+                first_error = err
+    return "", first_error or "proxy exit probe failed"
 
 
 def egress_exit(proxy_url):
@@ -1005,7 +1062,13 @@ def proxy_slots_view():
     out = []
     for entry in wb_settings.proxy_slots(app.ACCOUNTS_DIR):
         item = dict(entry)
-        item["bound"] = counts.get(entry["id"], 0)
+        bound = counts.get(entry["id"], 0)
+        max_accounts = max(0, int(entry.get("max_accounts") or 0))
+        item["bound"] = bound
+        item["max_accounts"] = max_accounts
+        item["available"] = (max(0, max_accounts - bound)
+                             if max_accounts > 0 else None)
+        item["full"] = bool(max_accounts > 0 and bound >= max_accounts)
         item["label"] = app.slot_label(entry)
         out.append(item)
     return out

@@ -5528,7 +5528,15 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "请求结果": "Request outcome",
     "模型目录来源": "Model catalog source",
     "跟随设置": "Follow settings",
-    "（不限制）": "(Unlimited)"
+    "（不限制）": "(Unlimited)",
+    "绑定上限": "Max accounts",
+    "+ 新增槽位": "+ Add slot",
+    "隐藏代理密码": "Hide proxy passwords",
+    "显示代理密码": "Show proxy passwords",
+    "已隐藏代理密码，点击下方「显示代理密码」后可编辑": "Proxy password hidden; click \"Show proxy passwords\" below to edit",
+    "已满": "Full",
+    "「绑定上限」填 0 或留空表示不限；填 1 即一号一 IP 独占。": "Set \"Max accounts\" to 0 or leave blank for unlimited; set 1 for strict 1-IP-per-account exclusivity.",
+    "没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）": "No free proxy slots available (all enabled slots have reached their max account limit)"
   };
   var HANT_PHRASES = {
     "水墨布局": "水墨版面",
@@ -6969,7 +6977,15 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "点击设置账号分组": "點選設定帳號分組",
     "点击设置该账号禁用的模型": "點選設定此帳號停用的模型",
     "删除选中账号": "刪除選取帳號",
-    "小浣熊禁用总览": "小浣熊停用總覽"
+    "小浣熊禁用总览": "小浣熊停用總覽",
+    "绑定上限": "繫結上限",
+    "+ 新增槽位": "+ 新增槽位",
+    "隐藏代理密码": "隱藏代理密碼",
+    "显示代理密码": "顯示代理密碼",
+    "已隐藏代理密码，点击下方「显示代理密码」后可编辑": "已隱藏代理密碼，點擊下方「顯示代理密碼」後可編輯",
+    "已满": "已滿",
+    "「绑定上限」填 0 或留空表示不限；填 1 即一号一 IP 独占。": "「繫結上限」填 0 或留空表示不限；填 1 即一號一 IP 獨占。",
+    "没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）": "沒有可用的空閒代理槽（所有啟用的代理槽均已達到繫結上限）"
   };
   var HANT_TERMS = {"下拉菜单":"下拉選單","任务":"任務","会话":"會話","余额":"餘額","保存":"儲存","信息":"資訊","内存":"記憶體","凭证":"憑證","删除":"刪除","刷新":"重新整理","加载":"載入","启用":"啟用","响应":"回應","在线":"線上","复制":"複製","失败":"失敗","导入":"匯入","导出":"匯出","当前":"目前","按钮":"按鈕","搜索":"搜尋","支持":"支援","数据":"資料","文件":"檔案","日志":"日誌","权限":"權限","添加":"新增","用户":"使用者","登录":"登入","禁用":"停用","积分":"積分","端口":"埠","筛选":"篩選","粘贴":"貼上","统计":"統計","缓存":"快取","编辑":"編輯","网关":"閘道","网络":"網路","视频":"影片","计划":"計畫","设置":"設定","请求":"請求","账号":"帳號","账户":"帳戶","质量":"品質","软件":"軟體","输入框":"輸入框","运行":"執行","链接":"連結","错误":"錯誤","队列":"佇列","页面":"頁面","默认":"預設"};
   Object.keys(HANT_TERMS).forEach(function(k){ HANT_PHRASES[k] = HANT_TERMS[k]; });
@@ -16856,12 +16872,21 @@ async function loadLoginProxyOptions(){
     const opts = ['<option value="">直连（不走代理槽）</option>'];
     if(slots.length) opts.push('<option value="auto">自动（随机挑选未使用的代理槽）</option>');
     for(const s of slots){
-      const label = (s.label || s.name || s.id) + (s.ip ? " · " + s.ip : "") + (s.bound ? " · 已绑定 " + s.bound + " 个账号" : "");
-      opts.push('<option value="' + esc(s.id) + '">' + esc(label) + '</option>');
+      const maxA = Number(s.max_accounts || 0);
+      const bound = Number(s.bound || 0);
+      const isFull = maxA > 0 && bound >= maxA;
+      const quotaText = maxA > 0
+        ? (" · " + bound + "/" + maxA + (isFull ? " 已满" : ""))
+        : (bound ? " · 已绑定 " + bound + " 个账号" : "");
+      const label = (s.label || s.name || s.id) + (s.ip ? " · " + s.ip : "") + quotaText;
+      opts.push('<option value="' + esc(s.id) + '"' + (isFull ? ' disabled' : '') + '>' + esc(label) + '</option>');
     }
     sel.innerHTML = opts.join("");
+    const keptSlot = slots.find(x => x.id === keep);
+    const keptFull = keptSlot && Number(keptSlot.max_accounts || 0) > 0 && Number(keptSlot.bound || 0) >= Number(keptSlot.max_accounts || 0);
     if(keep === "auto" && slots.length) sel.value = "auto";
-    else if(keep && slots.some(x => x.id === keep)) sel.value = keep;
+    else if(keptSlot && !keptFull) sel.value = keep;
+    else sel.value = "";
     if(box) box.style.display = slots.length ? "" : "none";
   }catch(e){
     console.warn("loadLoginProxyOptions failed", e);
@@ -34574,9 +34599,22 @@ function slotSelectHtml(a){
   } else {
     opts.push('<option value=""' + (current ? '' : ' selected') + '>直连</option>');
   }
-  opts.push.apply(opts, PROXY_SLOTS.map(s =>
-    '<option value="' + esc(s.id) + '"' + (s.id === current ? ' selected' : '') + '>'
-    + esc(s.label || s.name || s.id) + (s.enabled === false ? '（停用）' : '') + '</option>'));
+  opts.push.apply(opts, PROXY_SLOTS.map(s => {
+    const maxA = Number(s.max_accounts || 0);
+    const bound = Number(s.bound || 0);
+    const isCurrent = s.id === current;
+    const isFull = maxA > 0 && bound >= maxA;
+    let suffix = '';
+    if(s.enabled === false){
+      suffix = '（停用）';
+    }else if(maxA > 0){
+      suffix = isFull ? ('（已满 ' + bound + '/' + maxA + '）') : ('（' + bound + '/' + maxA + '）');
+    }
+    return '<option value="' + esc(s.id) + '"'
+      + (isCurrent ? ' selected' : '')
+      + (isFull && !isCurrent ? ' disabled' : '') + '>'
+      + esc(s.label || s.name || s.id) + suffix + '</option>';
+  }));
   const uidAttr = esc(String(a.uid || '').replace(/[^\w.@-]/g, ''));
   return '<select class="slot-select" onchange="setAccountSlot(&quot;' + uidAttr + '&quot;, this.value, this)">'
     + opts.join('') + '</select>';
@@ -34592,6 +34630,8 @@ async function setAccountSlot(uid, slotId, el){
     await loadProxySlots();
   }catch(e){
     toast('出口更新失败: ' + e.message, 'bad');
+    await loadAccounts();
+    await loadProxySlots();
   }finally{
     if(el) el.disabled = false;
   }
@@ -34649,10 +34689,43 @@ function slotPayload(){
   return PROXY_SLOTS.map(s => ({
     id: s.id || '', name: s.name || '', url: (s.url || '').trim(),
     enabled: s.enabled !== false,
+    max_accounts: Math.max(0, Math.min(10000, parseInt(s.max_accounts, 10) || 0)),
     ip: s.ip || '', country: s.country || '', country_code: s.country_code || '',
     ip_type: s.ip_type || '', isp: s.isp || '', asn: s.asn || '',
     probed_at: s.probed_at || 0,
   }));
+}
+
+var HIDE_PROXY_CREDS = true;
+function hasProxyUrlCreds(raw){
+  const text = String(raw || '');
+  const idx = text.indexOf('://');
+  if(idx < 0) return false;
+  const rest = text.slice(idx + 3);
+  const slash = rest.indexOf('/');
+  const authority = slash >= 0 ? rest.slice(0, slash) : rest;
+  return authority.indexOf('@') >= 0;
+}
+function maskProxyUrl(raw){
+  const text = String(raw || '');
+  if(!hasProxyUrlCreds(text)) return text;
+  const idx = text.indexOf('://');
+  const rest = text.slice(idx + 3);
+  const at = rest.indexOf('@');
+  const auth = rest.slice(0, at);
+  const host = rest.slice(at + 1);
+  const colon = auth.indexOf(':');
+  if(colon < 0) return text.slice(0, idx + 3) + '****@' + host;
+  return text.slice(0, idx + 3) + auth.slice(0, colon) + ':****@' + host;
+}
+function toggleProxyCredsMask(){
+  HIDE_PROXY_CREDS = !HIDE_PROXY_CREDS;
+  renderProxySlots();
+}
+function onSlotMaxAccountsInput(index, raw){
+  const n = parseInt(String(raw || '').trim(), 10);
+  PROXY_SLOTS[index].max_accounts = (isFinite(n) && n > 0) ? Math.min(n, 10000) : 0;
+  markSlotsDirty();
 }
 
 function slotExitHtml(s){
@@ -34674,39 +34747,61 @@ function renderProxySlots(){
   if(!box) return;
   renderSlotState();
   if(!PROXY_SLOTS.length){
-    box.innerHTML = '<div class="hint" style="color:var(--dim)">还没有代理槽。点击「自动发现 mihomo 端口」或「+ 添加槽位」。</div>';
+    box.innerHTML = '<div class="hint" style="color:var(--dim)">还没有代理槽。点击「自动发现 mihomo 端口」或「+ 添加槽位」。</div>'
+      + '<div class="tw-form-actions" style="margin-top:8px"><button class="sec mini" onclick="addProxySlotRow()">+ 新增槽位</button></div>';
     return;
   }
+  const hasAnyCreds = PROXY_SLOTS.some(s => hasProxyUrlCreds(s.url));
   box.innerHTML = '<div class="table-wrap"><table class="data-cards"><thead><tr>'
     + '<th style="width:150px">名称</th>'
     + '<th>代理地址</th>'
     + '<th style="width:150px">出口</th>'
-    + '<th style="width:90px;text-align:center">启用</th>'
-    + '<th style="width:90px;text-align:center">绑定账号</th>'
-    + '<th style="width:190px;text-align:center">操作</th>'
+    + '<th style="width:88px;text-align:center">绑定上限</th>'
+    + '<th style="width:72px;text-align:center">启用</th>'
+    + '<th style="width:104px;text-align:center">绑定账号</th>'
+    + '<th style="width:160px;text-align:center">操作</th>'
     + '</tr></thead><tbody>'
-    + PROXY_SLOTS.map((s, i) =>
-        '<tr>'
-        + '<td data-label="名称"><input value="' + esc(s.name || '') + '" placeholder="' + esc(s.label || '') + '" oninput="PROXY_SLOTS[' + i + '].name=this.value; markSlotsDirty()" class="slot-input"></td>'
-        + '<td data-label="代理地址"><input value="' + esc(s.url || '') + '" oninput="PROXY_SLOTS[' + i + '].url=this.value; markSlotsDirty()" class="slot-input mono"></td>'
-        + '<td data-label="出口">' + slotExitHtml(s) + '</td>'
-        + '<td style="text-align:center" data-label="启用"><input type="checkbox" ' + (s.enabled === false ? '' : 'checked')
-        +   ' onchange="PROXY_SLOTS[' + i + '].enabled=this.checked; markSlotsDirty()"></td>'
-        + '<td style="text-align:center" data-label="绑定账号">' + (s.bound || 0) + '</td>'
-        + '<td style="text-align:center;white-space:nowrap" data-label="">'
-        +   '<button class="sec mini" onclick="testProxySlot(' + i + ', this)">测试</button> '
-        +   '<button class="danger mini" onclick="removeProxySlot(' + i + ')">删除</button>'
-        + '</td></tr>'
-      ).join('')
+    + PROXY_SLOTS.map((s, i) => {
+        const masked = HIDE_PROXY_CREDS && hasProxyUrlCreds(s.url);
+        const urlVal = masked ? maskProxyUrl(s.url) : (s.url || '');
+        const maxA = Number(s.max_accounts || 0);
+        const bound = Number(s.bound || 0);
+        const isFull = maxA > 0 && bound >= maxA;
+        const boundHtml = maxA > 0
+          ? (bound + ' / ' + maxA + (isFull ? ' <span class="badge" style="font-size:11px;color:var(--warn)">已满</span>' : ''))
+          : String(bound);
+        return '<tr>'
+          + '<td data-label="名称"><input value="' + esc(s.name || '') + '" placeholder="' + esc(s.label || '') + '" oninput="PROXY_SLOTS[' + i + '].name=this.value; markSlotsDirty()" class="slot-input"></td>'
+          + '<td data-label="代理地址"><input value="' + esc(urlVal) + '"'
+          +   (masked
+                ? ' readonly title="已隐藏代理密码，点击下方「显示代理密码」后可编辑"'
+                : ' oninput="PROXY_SLOTS[' + i + '].url=this.value; markSlotsDirty()"')
+          +   ' class="slot-input mono"></td>'
+          + '<td data-label="出口">' + slotExitHtml(s) + '</td>'
+          + '<td style="text-align:center" data-label="绑定上限"><input type="number" min="0" max="10000" step="1" value="' + (maxA > 0 ? maxA : '') + '" placeholder="不限" oninput="onSlotMaxAccountsInput(' + i + ', this.value)" class="slot-input" style="width:72px;text-align:center"></td>'
+          + '<td style="text-align:center" data-label="启用"><input type="checkbox" ' + (s.enabled === false ? '' : 'checked')
+          +   ' onchange="PROXY_SLOTS[' + i + '].enabled=this.checked; markSlotsDirty()"></td>'
+          + '<td style="text-align:center" data-label="绑定账号">' + boundHtml + '</td>'
+          + '<td style="text-align:center;white-space:nowrap" data-label="">'
+          +   '<button class="sec mini" onclick="testProxySlot(' + i + ', this)">测试</button> '
+          +   '<button class="danger mini" onclick="removeProxySlot(' + i + ')">删除</button>'
+          + '</td></tr>';
+      }).join('')
     + '</tbody></table></div>'
-    + '<div class="legend"><span>「绑定账号」只统计已启用账号；停用账号会自动释放槽位，重新启用后需重新绑定。在网关页账号表的「出口」下拉中调整绑定。名称留空时按出口自动显示「国家 类型」，点「测试」会补全出口信息并据此命名。</span></div>';
+    + '<div class="tw-form-actions" style="margin-top:10px;justify-content:space-between;flex-wrap:wrap">'
+    +   '<button class="sec mini" onclick="addProxySlotRow()">+ 新增槽位</button>'
+    +   (hasAnyCreds
+          ? ('<button class="sec mini" onclick="toggleProxyCredsMask()">' + (HIDE_PROXY_CREDS ? '显示代理密码' : '隐藏代理密码') + '</button>')
+          : '')
+    + '</div>'
+    + '<div class="legend"><span>「绑定账号」只统计已启用账号；停用账号会自动释放槽位，重新启用后需重新绑定。在网关页账号表的「出口」下拉中调整绑定。名称留空时按出口自动显示「国家 类型」，点「测试」会补全出口信息并据此命名。</span><span>「绑定上限」填 0 或留空表示不限；填 1 即一号一 IP 独占。</span></div>';
   applyTableSort('slotList');
 }
 
 function addProxySlotRow(){
   SLOTS_DIRTY = true;
   // 名称留空：探测到出口后按「国家 类型」自动命名，填过就按填的显示。
-  PROXY_SLOTS.push({id: '', name: '', url: '', enabled: true, bound: 0});
+  PROXY_SLOTS.push({id: '', name: '', url: '', enabled: true, max_accounts: 0, bound: 0});
   renderProxySlots();
 }
 
@@ -34975,15 +35070,38 @@ async function autoAssignSlots(btn){
     if(!unbound.length){ toast('这批账号都已绑定代理出口', 'ok'); return; }
     const slots = PROXY_SLOTS.filter(s => s.enabled !== false);
     if(!slots.length){ toast('没有启用的代理槽，请先在「设置 → 账号代理槽」添加并保存', 'warn'); return; }
+    const remaining = slots.map(s => {
+      const maxA = Number(s.max_accounts || 0);
+      const bound = Number(s.bound || 0);
+      return maxA > 0 ? Math.max(0, maxA - bound) : Infinity;
+    });
+    if(!remaining.some(r => r > 0)){
+      toast('没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）', 'warn');
+      return;
+    }
     toast('开始为 ' + unbound.length + ' 个未绑定账号分配代理出口', 'ok');
-    let ok = 0, failed = 0;
+    let ok = 0, failed = 0, skippedFull = 0, cursor = 0;
     for(let i = 0; i < unbound.length; i++){
       const a = unbound[i];
-      const slot = slots[i % slots.length];
+      let pickedIdx = -1;
+      for(let step = 0; step < slots.length; step++){
+        const idx = (cursor + step) % slots.length;
+        if(remaining[idx] > 0){
+          pickedIdx = idx;
+          cursor = (idx + 1) % slots.length;
+          break;
+        }
+      }
+      if(pickedIdx < 0){
+        skippedFull = unbound.length - i;
+        break;
+      }
+      const slot = slots[pickedIdx];
       if(button) button.textContent = '分配中 ' + (i + 1) + '/' + unbound.length;
       try{
         await postJSON('/accounts/set', {uid: a.uid, proxySlot: slot.id});
         ok++;
+        if(isFinite(remaining[pickedIdx])) remaining[pickedIdx]--;
       }catch(e){
         failed++;
         console.warn('auto assign proxy failed', a.uid, e);
@@ -34991,8 +35109,13 @@ async function autoAssignSlots(btn){
     }
     await loadAccounts();
     await loadProxySlots();
-    if(failed) toast('代理分配完成：成功 ' + ok + ' 个，失败 ' + failed + ' 个', failed === unbound.length ? 'bad' : 'warn');
-    else toast('已为 ' + ok + ' 个未绑定账号分配代理出口', 'ok');
+    if(skippedFull){
+      toast('已为 ' + ok + ' 个账号分配代理；另有 ' + skippedFull + ' 个账号因代理槽均已满额未分配', 'warn');
+    }else if(failed){
+      toast('代理分配完成：成功 ' + ok + ' 个，失败 ' + failed + ' 个', failed === unbound.length ? 'bad' : 'warn');
+    }else{
+      toast('已为 ' + ok + ' 个未绑定账号分配代理出口', 'ok');
+    }
   }catch(e){
     toast('分配代理失败: ' + e.message, 'bad');
   }finally{
