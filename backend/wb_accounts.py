@@ -5698,6 +5698,40 @@ class AccountPool(object):
         except (TypeError, ValueError):
             return 0
 
+    def _reserve_enable_slot_locked(self, slot_id, uid):
+        """Reserve one "about to be enabled" seat for uid on slot_id.
+
+        The reservation is keyed by uid (a set per slot), not a bare counter:
+        while an account is being enabled its `enabled` flag flips to True
+        inside the save callback -- before the finally releases the seat. A
+        plain counter would then count that same seat twice (1 enabled + 1
+        reserved == 2) and every concurrent caller would see a full slot and
+        be refused, leaving the slot under-filled. A uid set lets
+        `_slot_used_locked` take the union of enabled accounts and pending
+        uids, so a seat is counted once while it transitions.
+        """
+        en_res = getattr(self, "_enable_slot_reserved", None)
+        if en_res is None:
+            en_res = {}
+            self._enable_slot_reserved = en_res
+        seats = en_res.get(slot_id)
+        if not isinstance(seats, set):
+            seats = set()
+            en_res[slot_id] = seats
+        seats.add(str(uid))
+        return slot_id
+
+    def _release_enable_slot_locked(self, slot_id, uid):
+        """Release the seat reserved by ``_reserve_enable_slot_locked``."""
+        en_res = getattr(self, "_enable_slot_reserved", None)
+        if not isinstance(en_res, dict):
+            return
+        seats = en_res.get(slot_id)
+        if isinstance(seats, set):
+            seats.discard(str(uid))
+            if not seats:
+                en_res.pop(slot_id, None)
+
     def _slot_used_locked(self, slot_id, exclude_uid="", extra_bound=0,
                           ignore_login_state="", now=None):
         """Count seats occupied on a slot (enabled accounts, pending logins, reservations)."""
@@ -5708,7 +5742,16 @@ class AccountPool(object):
         count = len(occupied_uids)
         en_res = getattr(self, "_enable_slot_reserved", None)
         if isinstance(en_res, dict):
-            count += en_res.get(slot_id, 0)
+            seats = en_res.get(slot_id)
+            if isinstance(seats, set):
+                # Count the union: an account that just flipped `enabled`
+                # while its reservation is still held occupies one seat.
+                pending = seats - occupied_uids
+                if exclude_uid:
+                    pending.discard(exclude_uid)
+                count += len(pending)
+            elif seats:
+                count += int(seats)
         cap_res = getattr(self, "_login_slot_cap_reserved", None)
         if isinstance(cap_res, dict):
             count += cap_res.get(slot_id, 0)
@@ -5754,24 +5797,14 @@ class AccountPool(object):
                         raise ProxySlotFullError(
                             account.proxy_slot, bound, max_accounts
                         )
-                    en_res = getattr(self, "_enable_slot_reserved", None)
-                    if en_res is None:
-                        en_res = {}
-                        self._enable_slot_reserved = en_res
-                    reserved_slot = account.proxy_slot
-                    en_res[reserved_slot] = en_res.get(reserved_slot, 0) + 1
+                    reserved_slot = self._reserve_enable_slot_locked(
+                        account.proxy_slot, account.uid)
         try:
             self._save_account_enabled(account, self.dir, enabling, tasks_enabled)
         finally:
             if reserved_slot:
                 with self._lock:
-                    en_res = getattr(self, "_enable_slot_reserved", None)
-                    if isinstance(en_res, dict):
-                        left = en_res.get(reserved_slot, 0) - 1
-                        if left > 0:
-                            en_res[reserved_slot] = left
-                        else:
-                            en_res.pop(reserved_slot, None)
+                    self._release_enable_slot_locked(reserved_slot, account.uid)
         self.apply_proxy_slots()
         return account.public()
 
@@ -6128,24 +6161,14 @@ class AccountPool(object):
                             % (str(account.uid)[:8], account.proxy_slot, bound, max_accounts)
                         )
                         return False
-                    en_res = getattr(self, "_enable_slot_reserved", None)
-                    if en_res is None:
-                        en_res = {}
-                        self._enable_slot_reserved = en_res
-                    reserved_slot = account.proxy_slot
-                    en_res[reserved_slot] = en_res.get(reserved_slot, 0) + 1
+                    reserved_slot = self._reserve_enable_slot_locked(
+                        account.proxy_slot, account.uid)
         try:
             self._save_account_enabled(account, self.dir, enabling)
         finally:
             if reserved_slot:
                 with self._lock:
-                    en_res = getattr(self, "_enable_slot_reserved", None)
-                    if isinstance(en_res, dict):
-                        left = en_res.get(reserved_slot, 0) - 1
-                        if left > 0:
-                            en_res[reserved_slot] = left
-                        else:
-                            en_res.pop(reserved_slot, None)
+                    self._release_enable_slot_locked(reserved_slot, account.uid)
         return True
 
     def set_all_enabled(self, enabled, realm=None, extra_counts=None):
@@ -6948,24 +6971,13 @@ class AccountPool(object):
                         else:
                             msg = "proxy slot %s is full (%d/%d)" % (slot_id, used, max_accounts)
                         return {"status": "error", "code": "proxy_slot_full", "message": msg}
-                    en_res = getattr(self, "_enable_slot_reserved", None)
-                    if en_res is None:
-                        en_res = {}
-                        self._enable_slot_reserved = en_res
-                    reserved_slot = slot_id
-                    en_res[reserved_slot] = en_res.get(reserved_slot, 0) + 1
+                    reserved_slot = self._reserve_enable_slot_locked(slot_id, uid)
         try:
             self.add(account)
         finally:
             if reserved_slot:
                 with self._lock:
-                    en_res = getattr(self, "_enable_slot_reserved", None)
-                    if isinstance(en_res, dict):
-                        left = en_res.get(reserved_slot, 0) - 1
-                        if left > 0:
-                            en_res[reserved_slot] = left
-                        else:
-                            en_res.pop(reserved_slot, None)
+                    self._release_enable_slot_locked(reserved_slot, uid)
         if realm == "cn":
             try: account.checkin(trigger="account_add")
             except Exception: pass
