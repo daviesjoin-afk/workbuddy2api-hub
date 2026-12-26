@@ -1335,6 +1335,7 @@ class Account(object):
         if not self.enterprise_id:
             self.enterprise_id = self.jwt_enterprise_id(token)
         self.added_at = data.get("addedAt") or time.time()
+        self._warmup_explicit = "warmupUntil" in data
         try:
             raw_wu = float(data.get("warmupUntil") or 0.0)
             self.warmup_until = raw_wu if raw_wu > 0 else 0.0
@@ -5516,7 +5517,8 @@ class AccountPool(object):
                     account.proxy_legacy = existing.proxy_legacy
                 if not getattr(account, "_product_explicit", False):
                     account.product = existing.product
-                if (getattr(account, "warmup_until", 0.0) <= 0
+                if (not getattr(account, "_warmup_explicit", False)
+                        and getattr(account, "warmup_until", 0.0) <= 0
                         and getattr(existing, "warmup_until", 0.0) > 0):
                     account.warmup_until = existing.warmup_until
                 if not account.note and existing.note:
@@ -6170,6 +6172,8 @@ class AccountPool(object):
                 today_snap = [a for a in today_snap if wb_pool_scope.in_scope(a, scope)]
             if allowed is not None:
                 today_snap = [a for a in today_snap if a.uid in allowed]
+            now_ts = time.time()
+            today_snap = [a for a in today_snap if not a.in_login_warmup(now_ts)]
             picked_today = self._pick_expiring_today_first(today_snap, exclude, model)
             if picked_today is not None:
                 return picked_today
@@ -6776,7 +6780,8 @@ class AccountPool(object):
         except Exception: pass
         explicit_product = str(info.get("product") or "").strip().lower()
         warmup_opt = info.get("warmup_minutes")
-        if isinstance(warmup_opt, int) and not isinstance(warmup_opt, bool):
+        explicit_warmup = isinstance(warmup_opt, int) and not isinstance(warmup_opt, bool)
+        if explicit_warmup:
             warmup_minutes = max(0, min(int(warmup_opt), wb_settings.LOGIN_WARMUP_MINUTES_MAX))
         else:
             pool_dir = getattr(self, "dir", "")
@@ -6800,6 +6805,8 @@ class AccountPool(object):
         }
         if warmup_minutes > 0:
             acct_data["warmupUntil"] = time.time() + warmup_minutes * 60.0
+        elif explicit_warmup:
+            acct_data["warmupUntil"] = 0.0
         if explicit_product in wb_identity.VALID_PRODUCTS:
             acct_data["product"] = explicit_product
         account = Account(acct_data)

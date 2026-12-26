@@ -4,6 +4,7 @@ The proxy supplies live application state explicitly; this module never imports 
 """
 
 import http.client
+import math
 import os
 import random
 import time
@@ -775,9 +776,13 @@ def accounts_set(app, payload):
             % (uid[:8], updated.get("poolScope")))
     if "warmupUntil" in payload:
         raw_wu = payload.get("warmupUntil")
-        if isinstance(raw_wu, bool) or raw_wu is None or not isinstance(raw_wu, (int, float)) or raw_wu < 0:
+        if (isinstance(raw_wu, bool)
+                or raw_wu is None
+                or not isinstance(raw_wu, (int, float))
+                or not math.isfinite(raw_wu)
+                or raw_wu < 0):
             raise AccountRequestError(
-                400, "warmupUntil must be a non-negative number",
+                400, "warmupUntil must be a non-negative finite number",
                 "invalid_request_error")
         updated = app.POOL.set_warmup_until(uid, float(raw_wu))
         if updated is None:

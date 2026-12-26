@@ -167,6 +167,46 @@ class AccountPoolIdentityAndWarmupTest(unittest.TestCase):
         self.assertFalse(self.pool.get("w-1").in_login_warmup())
         self.assertEqual(self.pool.pick(realm="cn").uid, "w-1")
 
+    def test_pick_for_session_expiring_today_first_skips_warming(self):
+        now = time.time()
+        exp_soon = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(now + 3600))
+        exp_later = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(now + 7200))
+        self.pool.expiring_today_first = True
+
+        warm_today = wb_accounts.Account({
+            "uid": "wt-1", "realm": "cn", "accessToken": _fake_jwt("wt-1"),
+            "enabled": True, "warmupUntil": now + 3600,
+            "credits": {"remain": 100, "size": 100, "packages": [
+                {"remain": 100, "expire_time": exp_soon},
+            ]},
+        })
+        mature_today = wb_accounts.Account({
+            "uid": "mt-1", "realm": "cn", "accessToken": _fake_jwt("mt-1"),
+            "enabled": True,
+            "credits": {"remain": 100, "size": 100, "packages": [
+                {"remain": 100, "expire_time": exp_later},
+            ]},
+        })
+        self.pool.add(warm_today)
+        self.pool.add(mature_today)
+
+        picked = self.pool.pick_for_session(realm="cn", session_key="sess-exp-1")
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked.uid, "mt-1")
+
+        # Fallback to warming account when mature account is excluded/unavailable.
+        fallback = self.pool.pick_for_session(
+            realm="cn", session_key="sess-exp-2", exclude={"mt-1"}
+        )
+        self.assertIsNotNone(fallback)
+        self.assertEqual(fallback.uid, "wt-1")
+
+        # Explicit Go parity check for diskEmbeddingRows WarmupUntil.
+        go_path = os.path.join(ROOT, "gateway", "cmd", "wb-gateway", "disk_providers.go")
+        with open(go_path, encoding="utf-8") as fh:
+            go_src = fh.read()
+        self.assertIn("WarmupUntil: int64(info.WarmupUntil)", go_src)
+
     def test_pick_30_threads_concurrent_mixed_mature_and_warming(self):
         now = time.time()
         for i in range(5):
@@ -306,6 +346,26 @@ class PollLoginOnboardingTest(unittest.TestCase):
         self.assertEqual(res["warmupMinutes"], 60)
         mock_checkin.assert_not_called()
 
+    def test_poll_login_relogin_explicit_zero_clears_existing_warmup_but_omitted_preserves(self):
+        future_wu = time.time() + 7200
+        self.pool.add(wb_accounts.Account({
+            "uid": "u-reset-1", "realm": "cn", "accessToken": _fake_jwt("u-reset-1"),
+            "enabled": True, "warmupUntil": future_wu,
+        }))
+        # Omitted per-login override with global default 0 preserves active warm-up.
+        self._seed_login("st-omit")
+        res_omit, _ = self._poll_with_token("st-omit", "u-reset-1", "KeepWarm")
+        self.assertEqual(res_omit["status"], "ok")
+        self.assertTrue(self.pool.get("u-reset-1").in_login_warmup())
+
+        # Explicit warmup_minutes=0 clears the active warm-up.
+        self._seed_login("st-clear", warmup_minutes=0)
+        res_clear, mock_checkin = self._poll_with_token("st-clear", "u-reset-1", "ClearWarm")
+        self.assertEqual(res_clear["status"], "ok")
+        self.assertFalse(self.pool.get("u-reset-1").in_login_warmup())
+        self.assertEqual(self.pool.get("u-reset-1").warmup_until, 0.0)
+        mock_checkin.assert_called_once_with(trigger="account_add")
+
     def test_normalise_import_row_product_handling(self):
         tok = _fake_jwt("u-imp-1")
         self.assertEqual(wb_accounts.normalise_import_row({"accessToken": tok, "product": "vsc"})["product"], "vscode")
@@ -387,9 +447,10 @@ class ManagementRoutesOnboardingTest(unittest.TestCase):
              mock.patch.object(wb_proxy, "log", lambda *a, **k: None):
             res = wb_management_accounts.accounts_set(wb_proxy, {"uid": "u-route-1", "warmupUntil": 0})
             self.assertFalse(res["account"]["warmingUp"])
-            with self.assertRaises(wb_management_accounts.AccountRequestError) as cm:
-                wb_management_accounts.accounts_set(wb_proxy, {"uid": "u-route-1", "warmupUntil": -1})
-            self.assertEqual(cm.exception.args[0], 400)
+            for bad_wu in (-1, float("nan"), float("inf"), float("-inf")):
+                with self.assertRaises(wb_management_accounts.AccountRequestError) as cm:
+                    wb_management_accounts.accounts_set(wb_proxy, {"uid": "u-route-1", "warmupUntil": bad_wu})
+                self.assertEqual(cm.exception.args[0], 400)
 
 
 if __name__ == "__main__":

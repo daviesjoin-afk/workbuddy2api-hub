@@ -5531,7 +5531,7 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "（不限制）": "(Unlimited)",
     "新登默认出站身份与预热后置": "Default login identity & warm-up deprioritization",
     "新 OAuth 扫码入池账号按版本分配的默认出站身份（已有账号重新授权时默认保留其原出站身份，不会被重设为 WB）。": "Default outbound identity assigned to newly authorized OAuth accounts per edition (re-authorizing an existing account preserves its saved identity instead of resetting to WB).",
-    "新登录账号默认立即启用；填写「预热后置」时长后，预热期内老账号优先接单，老账号全忙/冷却时新号自动兜底，到期后自动恢复同优先级（无需手动启用）。默认 0 表示关闭。": "Newly signed-in accounts are enabled immediately. With a warm-up duration set, mature accounts are dispatched first during the warm-up window, warming accounts serve as automatic fallback when mature ones are busy or cooling, and auto-promote afterward with no manual enabling. Default 0 disables it.",
+    "新登录账号默认启用；填写「预热后置」时长后，预热期内老账号优先接单，老账号全忙/冷却时新号自动兜底，到期后自动恢复同优先级。默认 0 表示关闭。": "Newly signed-in accounts are enabled by default. With a warm-up duration set, mature accounts are dispatched first during the warm-up window, warming accounts serve as automatic fallback when mature ones are busy or cooling, and auto-promote afterward. Default 0 disables it.",
     "国内版默认身份": "China default identity",
     "国际版默认身份": "Global default identity",
     "WorkBuddy 桌面端 (WB)": "WorkBuddy Desktop (WB)",
@@ -5551,6 +5551,7 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "预热后置时长需为 0 到 10080 的整数分钟": "Warm-up duration must be a whole number from 0 to 10080 minutes",
     "预热后置": "Warm-up",
     "已解除预热后置，恢复同优先级": "Warm-up cleared; restored to normal priority",
+    "确定立即解除该账号的预热后置并恢复同优先级？": "Clear warm-up deprioritization for this account and restore normal priority now?",
     "(默认 WB)": "(default WB)",
     "(预热后置)": "(warm-up)",
     "(已自定义)": "(customized)"
@@ -6997,7 +6998,7 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "小浣熊禁用总览": "小浣熊停用總覽",
     "新登默认出站身份与预热后置": "新登預設出站身分與預熱後置",
     "新 OAuth 扫码入池账号按版本分配的默认出站身份（已有账号重新授权时默认保留其原出站身份，不会被重设为 WB）。": "新 OAuth 掃碼入池帳號按版本分配的預設出站身分（已有帳號重新授權時預設保留其原出站身分，不會被重設為 WB）。",
-    "新登录账号默认立即启用；填写「预热后置」时长后，预热期内老账号优先接单，老账号全忙/冷却时新号自动兜底，到期后自动恢复同优先级（无需手动启用）。默认 0 表示关闭。": "新登入帳號預設立即啟用；填寫「預熱後置」時長後，預熱期內老帳號優先接單，老帳號全忙/冷卻時新號自動備援，到期後自動恢復同優先順序（無需手動啟用）。預設 0 表示關閉。",
+    "新登录账号默认启用；填写「预热后置」时长后，预热期内老账号优先接单，老账号全忙/冷却时新号自动兜底，到期后自动恢复同优先级。默认 0 表示关闭。": "新登入帳號預設啟用；填寫「預熱後置」時長後，預熱期內老帳號優先接單，老帳號全忙/冷卻時新號自動備援，到期後自動恢復同優先順序。預設 0 表示關閉。",
     "国内版默认身份": "國內版預設身分",
     "国际版默认身份": "國際版預設身分",
     "WorkBuddy 桌面端 (WB)": "WorkBuddy 桌面端 (WB)",
@@ -7017,6 +7018,7 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "预热后置时长需为 0 到 10080 的整数分钟": "預熱後置時長需為 0 到 10080 的整數分鐘",
     "预热后置": "預熱後置",
     "已解除预热后置，恢复同优先级": "已解除預熱後置，恢復同優先順序",
+    "确定立即解除该账号的预热后置并恢复同优先级？": "確定立即解除此帳號的預熱後置並恢復同優先順序？",
     "(默认 WB)": "(預設 WB)",
     "(预热后置)": "(預熱後置)",
     "(已自定义)": "(已自訂)"
@@ -15166,7 +15168,7 @@ html[data-ui="next"] #pageSettings .next-settings-group.active .next-settings-gr
               新 OAuth 扫码入池账号按版本分配的默认出站身份（已有账号重新授权时默认保留其原出站身份，不会被重设为 WB）。
             </div>
             <div class="tw-help">
-              新登录账号默认立即启用；填写「预热后置」时长后，预热期内老账号优先接单，老账号全忙/冷却时新号自动兜底，到期后自动恢复同优先级（无需手动启用）。默认 0 表示关闭。
+              新登录账号默认启用；填写「预热后置」时长后，预热期内老账号优先接单，老账号全忙/冷却时新号自动兜底，到期后自动恢复同优先级。默认 0 表示关闭。
             </div>
           </div>
           <div class="tw-form-actions">
@@ -31561,6 +31563,7 @@ async function saveLoginOnboarding(btn){
 }
 
 async function clearAccountWarmup(uid){
+  if(typeof wbConfirm === 'function' && !(await wbConfirm('确定立即解除该账号的预热后置并恢复同优先级？'))) return;
   try {
     await postJSON('/accounts/set', {uid: uid, warmupUntil: 0});
     toast('已解除预热后置，恢复同优先级', 'ok');

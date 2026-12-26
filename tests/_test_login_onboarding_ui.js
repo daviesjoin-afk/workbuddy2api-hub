@@ -68,6 +68,7 @@ const realLog = console.log;
 console.log = () => {};
 const api = new Function(script + `
   toast = function(msg, kind){ global.__toasts.push([msg, kind]); };
+  wbConfirm = async function(msg){ return global.__wbConfirm ? global.__wbConfirm(msg) : true; };
   offerCnTasksAfterImport = async function(){ global.__offerCalls += 1; };
   loadAccounts = async function(){};
   return {
@@ -155,10 +156,20 @@ global.__offerCalls = 0;
   assert.ok(statusText.includes('低优先预热 60 分钟'), statusText);
   assert.strictEqual(global.__offerCalls, 0, 'warm-up login must not auto-offer CN tasks');
 
-  // 6. clearAccountWarmup posts warmupUntil: 0.
+  // 6. clearAccountWarmup prompts via wbConfirm and respects cancel/confirm.
+  let confirmResult = false;
+  let confirmCalls = 0;
+  global.__wbConfirm = async msg => { confirmCalls += 1; assert.ok(msg.includes('预热后置')); return confirmResult; };
   posted.length = 0;
   await api.clearAccountWarmup('u-ui-wm');
+  assert.strictEqual(confirmCalls, 1);
+  assert.strictEqual(posted.length, 0);
+
+  confirmResult = true;
+  await api.clearAccountWarmup('u-ui-wm');
+  assert.strictEqual(confirmCalls, 2);
   assert.deepStrictEqual(posted, [{url: '/accounts/set', body: {uid: 'u-ui-wm', warmupUntil: 0}}]);
+  assert.ok(!html.includes('无需手动启用'));
 
   // 7. No duplicate IDs & EN/Hant dictionary coverage.
   const markup = html.replace(/<script[\s\S]*?<\/script>/g, '');
@@ -187,6 +198,7 @@ global.__offerCalls = 0;
     '预热后置时长需为 0 到 10080 的整数分钟',
     '预热后置',
     '已解除预热后置，恢复同优先级',
+    '确定立即解除该账号的预热后置并恢复同优先级？',
     '(默认 WB)',
     '(预热后置)',
     '(已自定义)',
