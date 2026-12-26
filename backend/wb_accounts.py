@@ -5850,7 +5850,9 @@ class AccountPool(object):
             for account in self.accounts:
                 slot = by_id.get(account.proxy_slot)
                 if slot:
-                    account.proxy = slot["url"]
+                    account.proxy = wb_settings.resolve_proxy_url(
+                        slot["url"], uid=account.uid
+                    )
                 else:
                     account.proxy = account.proxy_legacy
 
@@ -6716,7 +6718,10 @@ class AccountPool(object):
                         cap_res[wanted] = cap_res.get(wanted, 0) + 1
                         if cap_token is not None:
                             cap_token.append(wanted)
-                return s["id"], s["url"]
+                resolved_url = wb_settings.resolve_proxy_url(
+                    s["url"], session_seed="login-" + uuid.uuid4().hex
+                )
+                return s["id"], resolved_url
         if wanted != LOGIN_SLOT_AUTO:
             raise LoginProxySlotError(
                 "proxy slot %s does not exist or is disabled" % wanted)
@@ -6734,7 +6739,10 @@ class AccountPool(object):
                 return "", ""
             pick = random.choice(free)
             self._login_slot_reserved.add(pick["id"])
-        return pick["id"], pick["url"]
+        resolved_url = wb_settings.resolve_proxy_url(
+            pick["url"], session_seed="login-" + uuid.uuid4().hex
+        )
+        return pick["id"], resolved_url
 
     def start_login(self, realm="intl", platform="CLI", proxy_slot=None,
                     taken_slots=(), slot_counts=None):

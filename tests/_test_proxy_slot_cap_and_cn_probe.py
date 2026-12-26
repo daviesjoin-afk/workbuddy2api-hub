@@ -447,5 +447,126 @@ class ProxySlotConcurrencyStressTest(unittest.TestCase):
         self.assertEqual(self.pool._enable_slot_reserved, {})
 
 
+class ProxyStickySessionTemplateTest(unittest.TestCase):
+    """Tests for {uid}/{session} sticky-session proxy templates (Python + Go contract)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_template_detection_resolution_and_host_safety(self):
+        static_url = "http://wbhome:secret@172.19.0.1:18080"
+        tpl_url = "http://user-session-{uid}:secret@gate.example.com:8000"
+        tpl_sess = "http://user_session-{session}_life-30:secret@gate.example.com:8000"
+        host_bait = "http://user:pass@{uid}.evil.example:8000"
+
+        self.assertFalse(wb_settings.is_proxy_template(static_url))
+        self.assertTrue(wb_settings.is_proxy_template(tpl_url))
+        self.assertTrue(wb_settings.is_proxy_template(tpl_sess))
+        # Placeholder outside userinfo (in host) MUST NOT be treated as template or expanded.
+        self.assertFalse(wb_settings.is_proxy_template(host_bait))
+        self.assertEqual(wb_settings.resolve_proxy_url(host_bait, uid="u-1"), host_bait)
+        self.assertEqual(wb_settings.resolve_proxy_url(static_url, uid="u-1"), static_url)
+
+        # Vendor host:port:user:pass format normalizes cleanly with {uid} intact.
+        norm = wb_settings.normalize_proxy_url("gate.example.com:8000:user-session-{uid}:pass123")
+        self.assertEqual(norm, "http://user-session-{uid}:pass123@gate.example.com:8000")
+        self.assertTrue(wb_settings.is_proxy_template(norm))
+
+        # Deterministic 12-char lowercase hex token matching Go sha256("wb-sticky:" + uid)[:12].
+        tok = wb_settings.sticky_session_token("u-sticky-1")
+        self.assertEqual(len(tok), 12)
+        self.assertTrue(all(c in "0123456789abcdef" for c in tok))
+        r1 = wb_settings.resolve_proxy_url(tpl_url, uid="u-sticky-1")
+        r2 = wb_settings.resolve_proxy_url(tpl_url, uid="u-sticky-1")
+        r_other = wb_settings.resolve_proxy_url(tpl_url, uid="u-sticky-2")
+        self.assertEqual(r1, r2)
+        self.assertNotEqual(r1, r_other)
+        self.assertIn("user-session-" + tok + ":secret@gate.example.com:8000", r1)
+        self.assertNotIn("{uid}", r1)
+        self.assertNotIn("u-sticky-1", r1)  # raw UID never leaked to proxy vendor
+
+        # {session} alias resolves identically for bound account.
+        rs = wb_settings.resolve_proxy_url(tpl_sess, uid="u-sticky-1")
+        self.assertIn("user_session-" + tok + "_life-30:secret@", rs)
+        self.assertNotIn("{session}", rs)
+
+    def test_pool_25_accounts_get_25_isolated_sticky_urls_from_one_template_slot(self):
+        tpl = "http://resi-session-{uid}:pw99@gate.resi.example:9000"
+        wb_settings.set_proxy_slots(self.tmp.name, [
+            {"id": "resi-pool", "name": "住宅池", "url": tpl, "enabled": True, "max_accounts": 0},
+        ])
+        pool = wb_accounts.AccountPool(self.tmp.name)
+        for i in range(25):
+            pool.add(_make_account("acct-%02d" % i, enabled=True, proxy_slot="resi-pool"))
+        pool.apply_proxy_slots()
+
+        resolved = [a.proxy for a in pool.accounts]
+        self.assertEqual(len(set(resolved)), 25)
+        for url in resolved:
+            self.assertNotIn("{uid}", url)
+            self.assertTrue(url.startswith("http://resi-session-"))
+            self.assertTrue(url.endswith(":pw99@gate.resi.example:9000"))
+
+        # Re-applying produces identical URLs for every account.
+        pool.apply_proxy_slots()
+        self.assertEqual([a.proxy for a in pool.accounts], resolved)
+
+        # proxy_slots_view marks is_template=True.
+        with mock.patch.object(wb_proxy, "POOL", pool), \
+             mock.patch.object(wb_proxy, "ACCOUNTS_DIR", self.tmp.name), \
+             mock.patch.object(wb_proxy.wb_codearts, "pool_for", return_value=mock.Mock(accounts=[])):
+            views = wb_management_pool.proxy_slots_view()
+        self.assertTrue(views[0]["is_template"])
+
+    def test_probe_and_login_expand_template_and_stress_50_threads(self):
+        tpl = "http://resi-session-{uid}:pw99@gate.resi.example:9000"
+        seen_opener_urls = []
+
+        class _Opener(object):
+            def open(self, req, timeout=12):
+                return _FakeHttpResp("122.224.170.76\n")
+
+        def fake_opener(url):
+            seen_opener_urls.append(url)
+            return _Opener()
+
+        with mock.patch.object(wb_accounts, "opener_for_proxy", side_effect=fake_opener):
+            ip, err = wb_management_pool.probe_proxy_exit(tpl, timeout=5)
+        self.assertEqual(ip, "122.224.170.76")
+        self.assertEqual(err, "")
+        self.assertEqual(len(seen_opener_urls), 1)
+        self.assertNotIn("{uid}", seen_opener_urls[0])
+
+        # 50 concurrent start_login calls on one template slot each get unique expanded session URL.
+        wb_settings.set_proxy_slots(self.tmp.name, [
+            {"id": "resi-pool", "name": "住宅池", "url": tpl, "enabled": True, "max_accounts": 0},
+        ])
+        pool = wb_accounts.AccountPool(self.tmp.name)
+        seen_login_proxies = []
+        slock = threading.Lock()
+
+        def fake_start(realm, platform, slot_id, proxy_url, auto_slot):
+            with slock:
+                seen_login_proxies.append(proxy_url)
+            return {"state": "s", "authUrl": "https://example", "realm": realm,
+                    "platform": platform, "proxySlot": slot_id, "proxy": proxy_url}
+
+        pool._start_login = fake_start
+        n = 50
+        barrier = threading.Barrier(n)
+
+        def worker(_):
+            barrier.wait()
+            pool.start_login(realm="cn", proxy_slot="resi-pool")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n) as ex:
+            list(ex.map(worker, range(n)))
+
+        self.assertEqual(len(seen_login_proxies), n)
+        self.assertTrue(all("{uid}" not in u for u in seen_login_proxies))
+        self.assertEqual(len(set(seen_login_proxies)), n)
+
+
 if __name__ == "__main__":
     unittest.main()

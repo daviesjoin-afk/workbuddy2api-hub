@@ -273,6 +273,7 @@ func (c *diskMediaConfig) mediaOnly(doc diskCredential, info diskAccountDetails,
 		}
 	}
 	if proxy != "" {
+		proxy = diskResolveProxyTemplate(proxy, doc.UID)
 		u, err := url.Parse(proxy)
 		if _, ok := withUpstreamProxy(context.Background(), proxy); !ok || err != nil || u.Port() == "0" || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
 			return a, "", false

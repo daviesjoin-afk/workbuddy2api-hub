@@ -148,7 +148,20 @@ global.__toasts = toasts;
   assert.strictEqual(assignedCalls.length, 0);
   assert.ok(toasts.some(([m, k]) => k === 'warn' && m.includes('达到绑定上限')), JSON.stringify(toasts));
 
-  // 5. Duplicate ID check & i18n dictionary coverage.
+  // 5. Sticky-session template badge & masked URL keeps {uid} visible while hiding password.
+  const tplUrl = 'http://resi-session-{uid}:' + SECRET_PASS + '@gate.resi.example:9000';
+  const maskedTpl = api.maskProxyUrl(tplUrl);
+  assert.strictEqual(maskedTpl, 'http://resi-session-{uid}:****@gate.resi.example:9000');
+  api.setSlots([
+    {id: 'tpl-1', name: '住宅池', label: '住宅池', url: tplUrl, enabled: true, max_accounts: 0, bound: 5, is_template: true, ip: '122.224.170.76'},
+  ]);
+  api.renderProxySlots();
+  const tplHtml = dom.byId('slotList').innerHTML;
+  assert.ok(tplHtml.includes('粘滞模板'), 'sticky template badge expected');
+  assert.ok(tplHtml.includes('resi-session-{uid}:****@'), 'masked template should keep {uid} visible');
+  assert.ok(!tplHtml.includes(SECRET_PASS), 'template password must stay hidden');
+
+  // 6. Duplicate ID check & i18n dictionary coverage.
   const markup = html.replace(/<script[\s\S]*?<\/script>/g, '');
   const ids = [...markup.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
   const dup = [...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))];
@@ -161,7 +174,10 @@ global.__toasts = toasts;
     '显示代理密码',
     '已隐藏代理密码，点击下方「显示代理密码」后可编辑',
     '已满',
-    '「绑定上限」填 0 或留空表示不限；填 1 即一号一 IP 独占。',
+    '粘滞模板',
+    '已识别 {uid}/{session} 占位符：每个账号自动派生独立粘滞会话 IP',
+    '「绑定上限」填 0 或留空表示不限；填 1 即单槽独占（配合静态/独享出口可实现一号一 IP）。',
+    '代理池粘滞模板：在用户名中写入 {uid}（如 http://user-session-{uid}:pass@host:port），每个账号自动派生独立粘滞会话。',
     '没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）',
   ];
   for(const text of newStrings){

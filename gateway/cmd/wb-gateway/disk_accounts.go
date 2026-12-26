@@ -174,6 +174,7 @@ func diskAccounts(dir string, settings []byte, p *deepPolicy) error {
 			if doc.ProxySlot != "" && !strings.Contains(proxy, "://") {
 				proxy = "http://" + proxy
 			}
+			proxy = diskResolveProxyTemplate(proxy, uid)
 			u, e := url.Parse(proxy)
 			if _, valid := withUpstreamProxy(context.Background(), proxy); !valid || e != nil || u.Port() == "0" || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
 				continue

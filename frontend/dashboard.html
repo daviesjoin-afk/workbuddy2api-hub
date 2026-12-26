@@ -5535,7 +5535,10 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "显示代理密码": "Show proxy passwords",
     "已隐藏代理密码，点击下方「显示代理密码」后可编辑": "Proxy password hidden; click \"Show proxy passwords\" below to edit",
     "已满": "Full",
-    "「绑定上限」填 0 或留空表示不限；填 1 即一号一 IP 独占。": "Set \"Max accounts\" to 0 or leave blank for unlimited; set 1 for strict 1-IP-per-account exclusivity.",
+    "粘滞模板": "Sticky template",
+    "已识别 {uid}/{session} 占位符：每个账号自动派生独立粘滞会话 IP": "Detected {uid}/{session} placeholder: each account derives its own sticky session IP",
+    "「绑定上限」填 0 或留空表示不限；填 1 即单槽独占（配合静态/独享出口可实现一号一 IP）。": "Set \"Max accounts\" to 0 or leave blank for unlimited; set 1 for single-account exclusivity (1-IP-per-account with static/dedicated exits).",
+    "代理池粘滞模板：在用户名中写入 {uid}（如 http://user-session-{uid}:pass@host:port），每个账号自动派生独立粘滞会话。": "Proxy pool sticky template: put {uid} in the username (e.g. http://user-session-{uid}:pass@host:port) so each account automatically derives its own sticky session.",
     "没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）": "No free proxy slots available (all enabled slots have reached their max account limit)"
   };
   var HANT_PHRASES = {
@@ -6984,7 +6987,10 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "显示代理密码": "顯示代理密碼",
     "已隐藏代理密码，点击下方「显示代理密码」后可编辑": "已隱藏代理密碼，點擊下方「顯示代理密碼」後可編輯",
     "已满": "已滿",
-    "「绑定上限」填 0 或留空表示不限；填 1 即一号一 IP 独占。": "「繫結上限」填 0 或留空表示不限；填 1 即一號一 IP 獨占。",
+    "粘滞模板": "黏滯範本",
+    "已识别 {uid}/{session} 占位符：每个账号自动派生独立粘滞会话 IP": "已識別 {uid}/{session} 預留位置：每個帳號自動衍生獨立黏滯工作階段 IP",
+    "「绑定上限」填 0 或留空表示不限；填 1 即单槽独占（配合静态/独享出口可实现一号一 IP）。": "「繫結上限」填 0 或留空表示不限；填 1 即單槽獨占（搭配靜態/獨享出口可實現一號一 IP）。",
+    "代理池粘滞模板：在用户名中写入 {uid}（如 http://user-session-{uid}:pass@host:port），每个账号自动派生独立粘滞会话。": "代理池黏滯範本：在使用者名稱中寫入 {uid}（如 http://user-session-{uid}:pass@host:port），每個帳號自動衍生獨立黏滯工作階段。",
     "没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）": "沒有可用的空閒代理槽（所有啟用的代理槽均已達到繫結上限）"
   };
   var HANT_TERMS = {"下拉菜单":"下拉選單","任务":"任務","会话":"會話","余额":"餘額","保存":"儲存","信息":"資訊","内存":"記憶體","凭证":"憑證","删除":"刪除","刷新":"重新整理","加载":"載入","启用":"啟用","响应":"回應","在线":"線上","复制":"複製","失败":"失敗","导入":"匯入","导出":"匯出","当前":"目前","按钮":"按鈕","搜索":"搜尋","支持":"支援","数据":"資料","文件":"檔案","日志":"日誌","权限":"權限","添加":"新增","用户":"使用者","登录":"登入","禁用":"停用","积分":"積分","端口":"埠","筛选":"篩選","粘贴":"貼上","统计":"統計","缓存":"快取","编辑":"編輯","网关":"閘道","网络":"網路","视频":"影片","计划":"計畫","设置":"設定","请求":"請求","账号":"帳號","账户":"帳戶","质量":"品質","软件":"軟體","输入框":"輸入框","运行":"執行","链接":"連結","错误":"錯誤","队列":"佇列","页面":"頁面","默认":"預設"};
@@ -16875,10 +16881,14 @@ async function loadLoginProxyOptions(){
       const maxA = Number(s.max_accounts || 0);
       const bound = Number(s.bound || 0);
       const isFull = maxA > 0 && bound >= maxA;
+      const isTpl = s.is_template === true || isProxyTemplateUrl(s.url);
       const quotaText = maxA > 0
         ? (" · " + bound + "/" + maxA + (isFull ? " 已满" : ""))
         : (bound ? " · 已绑定 " + bound + " 个账号" : "");
-      const label = (s.label || s.name || s.id) + (s.ip ? " · " + s.ip : "") + quotaText;
+      const label = (s.label || s.name || s.id)
+        + (isTpl ? " · 粘滞模板" : "")
+        + (s.ip ? " · " + s.ip : "")
+        + quotaText;
       opts.push('<option value="' + esc(s.id) + '"' + (isFull ? ' disabled' : '') + '>' + esc(label) + '</option>');
     }
     sel.innerHTML = opts.join("");
@@ -34604,11 +34614,14 @@ function slotSelectHtml(a){
     const bound = Number(s.bound || 0);
     const isCurrent = s.id === current;
     const isFull = maxA > 0 && bound >= maxA;
+    const isTpl = s.is_template === true || isProxyTemplateUrl(s.url);
     let suffix = '';
     if(s.enabled === false){
       suffix = '（停用）';
     }else if(maxA > 0){
       suffix = isFull ? ('（已满 ' + bound + '/' + maxA + '）') : ('（' + bound + '/' + maxA + '）');
+    }else if(isTpl){
+      suffix = '（粘滞模板）';
     }
     return '<option value="' + esc(s.id) + '"'
       + (isCurrent ? ' selected' : '')
@@ -34706,17 +34719,31 @@ function hasProxyUrlCreds(raw){
   const authority = slash >= 0 ? rest.slice(0, slash) : rest;
   return authority.indexOf('@') >= 0;
 }
+function isProxyTemplateUrl(raw){
+  const text = String(raw || '');
+  const idx = text.indexOf('://');
+  if(idx < 0) return false;
+  const rest = text.slice(idx + 3);
+  const slash = rest.indexOf('/');
+  const authority = slash >= 0 ? rest.slice(0, slash) : rest;
+  const at = authority.lastIndexOf('@');
+  if(at < 0) return false;
+  const userinfo = authority.slice(0, at);
+  return userinfo.indexOf('{uid}') >= 0 || userinfo.indexOf('{session}') >= 0;
+}
 function maskProxyUrl(raw){
   const text = String(raw || '');
   if(!hasProxyUrlCreds(text)) return text;
   const idx = text.indexOf('://');
   const rest = text.slice(idx + 3);
-  const at = rest.indexOf('@');
-  const auth = rest.slice(0, at);
-  const host = rest.slice(at + 1);
+  const slash = rest.indexOf('/');
+  const authority = slash >= 0 ? rest.slice(0, slash) : rest;
+  const at = authority.lastIndexOf('@');
+  const auth = authority.slice(0, at);
+  const tail = rest.slice(at + 1);
   const colon = auth.indexOf(':');
-  if(colon < 0) return text.slice(0, idx + 3) + '****@' + host;
-  return text.slice(0, idx + 3) + auth.slice(0, colon) + ':****@' + host;
+  if(colon < 0) return text.slice(0, idx + 3) + '****@' + tail;
+  return text.slice(0, idx + 3) + auth.slice(0, colon) + ':****@' + tail;
 }
 function toggleProxyCredsMask(){
   HIDE_PROXY_CREDS = !HIDE_PROXY_CREDS;
@@ -34764,6 +34791,10 @@ function renderProxySlots(){
     + PROXY_SLOTS.map((s, i) => {
         const masked = HIDE_PROXY_CREDS && hasProxyUrlCreds(s.url);
         const urlVal = masked ? maskProxyUrl(s.url) : (s.url || '');
+        const isTpl = s.is_template === true || isProxyTemplateUrl(s.url);
+        const tplBadge = isTpl
+          ? '<div style="margin-top:3px"><span class="badge s" style="font-size:11px" title="已识别 {uid}/{session} 占位符：每个账号自动派生独立粘滞会话 IP">粘滞模板</span></div>'
+          : '';
         const maxA = Number(s.max_accounts || 0);
         const bound = Number(s.bound || 0);
         const isFull = maxA > 0 && bound >= maxA;
@@ -34777,7 +34808,7 @@ function renderProxySlots(){
                 ? ' readonly title="已隐藏代理密码，点击下方「显示代理密码」后可编辑"'
                 : ' oninput="PROXY_SLOTS[' + i + '].url=this.value; markSlotsDirty()"')
           +   ' class="slot-input mono"></td>'
-          + '<td data-label="出口">' + slotExitHtml(s) + '</td>'
+          + '<td data-label="出口">' + slotExitHtml(s) + tplBadge + '</td>'
           + '<td style="text-align:center" data-label="绑定上限"><input type="number" min="0" max="10000" step="1" value="' + (maxA > 0 ? maxA : '') + '" placeholder="不限" oninput="onSlotMaxAccountsInput(' + i + ', this.value)" class="slot-input" style="width:72px;text-align:center"></td>'
           + '<td style="text-align:center" data-label="启用"><input type="checkbox" ' + (s.enabled === false ? '' : 'checked')
           +   ' onchange="PROXY_SLOTS[' + i + '].enabled=this.checked; markSlotsDirty()"></td>'
@@ -34794,7 +34825,7 @@ function renderProxySlots(){
           ? ('<button class="sec mini" onclick="toggleProxyCredsMask()">' + (HIDE_PROXY_CREDS ? '显示代理密码' : '隐藏代理密码') + '</button>')
           : '')
     + '</div>'
-    + '<div class="legend"><span>「绑定账号」只统计已启用账号；停用账号会自动释放槽位，重新启用后需重新绑定。在网关页账号表的「出口」下拉中调整绑定。名称留空时按出口自动显示「国家 类型」，点「测试」会补全出口信息并据此命名。</span><span>「绑定上限」填 0 或留空表示不限；填 1 即一号一 IP 独占。</span></div>';
+    + '<div class="legend"><span>「绑定账号」只统计已启用账号；停用账号会自动释放槽位，重新启用后需重新绑定。在网关页账号表的「出口」下拉中调整绑定。名称留空时按出口自动显示「国家 类型」，点「测试」会补全出口信息并据此命名。</span><span>「绑定上限」填 0 或留空表示不限；填 1 即单槽独占（配合静态/独享出口可实现一号一 IP）。</span><span>代理池粘滞模板：在用户名中写入 {uid}（如 http://user-session-{uid}:pass@host:port），每个账号自动派生独立粘滞会话。</span></div>';
   applyTableSort('slotList');
 }
 

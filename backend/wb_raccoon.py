@@ -1236,7 +1236,10 @@ class RaccoonPool(object):
         with self._lock:
             for acct in self.accounts:
                 slot = by_id.get(acct.proxy_slot)
-                acct.proxy = slot["url"] if slot else ""
+                acct.proxy = (
+                    wb_settings.resolve_proxy_url(slot["url"], uid=acct.uid)
+                    if slot else ""
+                )
 
     def stats(self):
         now = time.time()

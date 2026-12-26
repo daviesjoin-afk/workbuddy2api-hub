@@ -180,6 +180,9 @@ func diskProviderProxy(d diskCredential, slots map[string]string) (string, bool)
 			proxy = "http://" + proxy
 		}
 	}
+	if proxy != "" {
+		proxy = diskResolveProxyTemplate(proxy, d.UID)
+	}
 	return proxy, proxy == "" || diskProviderURL(proxy, true)
 }
 

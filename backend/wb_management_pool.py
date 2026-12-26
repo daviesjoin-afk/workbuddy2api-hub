@@ -940,7 +940,8 @@ def probe_proxy_exit(proxy_url, timeout=12):
     on China residential lines).
     """
     try:
-        opener = wb_accounts.opener_for_proxy(proxy_url)
+        effective_url = wb_settings.resolve_proxy_url(proxy_url, session_seed="probe")
+        opener = wb_accounts.opener_for_proxy(effective_url)
         if opener is None:
             return "", "empty proxy url"
     except Exception as exc:
@@ -1069,6 +1070,7 @@ def proxy_slots_view():
         item["available"] = (max(0, max_accounts - bound)
                              if max_accounts > 0 else None)
         item["full"] = bool(max_accounts > 0 and bound >= max_accounts)
+        item["is_template"] = wb_settings.is_proxy_template(entry.get("url"))
         item["label"] = app.slot_label(entry)
         out.append(item)
     return out
