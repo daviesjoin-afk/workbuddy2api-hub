@@ -520,6 +520,7 @@ class AudioEmbeddingRoutes:
                     excluded.add(account.uid)
                     tried += 1
                     continue
+                renew = wb_accounts.prepare_refresh(account)
                 if is_tts:
                     url = account.chat_base_url() + wb_audio.TTS_PATH
                     headers = wb_audio.tts_headers(account)
@@ -601,7 +602,7 @@ class AudioEmbeddingRoutes:
                 if exc.code == 401 and account.uid not in refreshed:
                     refreshed.add(account.uid)
                     try:
-                        refresh_ok = account.refresh()
+                        refresh_ok = renew()
                     except Exception:
                         refresh_ok = False
                     if refresh_ok:

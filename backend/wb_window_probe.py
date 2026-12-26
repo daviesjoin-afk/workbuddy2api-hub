@@ -314,10 +314,11 @@ def _fire(accounts_dir, account, model, log):
     uid8 = uid[:8]
     now = time.time()
     # Token 快过期就先刷新，否则探针只会拿回 401，白跑一趟。
+    renew = wb_accounts.prepare_refresh(account)
     exp = account.expires_at or wb_accounts.jwt_exp(account.access_token)
     if exp and (exp - now) < 120:
         try:
-            account.refresh()
+            renew()
         except Exception:
             pass
 

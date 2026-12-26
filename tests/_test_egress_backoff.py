@@ -408,8 +408,11 @@ class SwitchOnTests(_OpenUpstreamHarness):
         def urlopen(req, timeout=30, proxy=""):
             raise urllib.error.HTTPError(req.full_url, 500, "Server Error", {}, None)
 
-        with mock.patch.object(wb_proxy, "schedule_500_token_refresh",
-                               side_effect=scheduled.append):
+        def schedule(acc, *, renew):
+            self.assertTrue(callable(renew))
+            scheduled.append(acc)
+
+        with mock.patch.object(wb_proxy, "schedule_500_token_refresh", side_effect=schedule):
             self.run_request(urlopen, egress_backoff=True)
         self.assertEqual(account.fails, 0)
         self.assertGreaterEqual(len(scheduled), 1)

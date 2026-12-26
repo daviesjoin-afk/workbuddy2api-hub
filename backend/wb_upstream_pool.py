@@ -1044,6 +1044,10 @@ class PoolBypass(Exception):
         self.reason = reason
 
 
+class RefreshNotSent(urllib.error.URLError):
+    """Connection setup failed before any OAuth request bytes were sent."""
+
+
 class _StaleConnection(Exception):
     """复用连接被对端关掉导致的失败：还没读到任何响应字节，可以安全重试一次。
 
@@ -1830,7 +1834,7 @@ def _request_headers(req, scheme, proxy_info, ordered_headers=None):
         auth = _proxy_auth_header(proxy_info)
         if auth:
             headers["Proxy-authorization"] = auth
-    headers["Connection"] = "keep-alive"
+    headers["Connection"] = "close" if req.has_header("X-refresh-token") else "keep-alive"
     if ordered_headers is not None:
         return headers
     return {name.title(): value for name, value in headers.items()}
@@ -1863,6 +1867,9 @@ def _exchange(conn, req, selector, scheme, proxy_info, key, reused,
             raise _StaleConnection(err) from None
         raise _TransportFailure(err) from None
     # 到这一步连接的归宿归响应对象管：读完归还、中途关闭丢弃
+    if req.has_header("X-refresh-token"):
+        # Do not cache an idle socket under an obsolete credential digest.
+        resp.will_close = True
     resp._pool = _POOL
     resp._pool_key = key
     resp._pool_conn = conn
@@ -1953,10 +1960,20 @@ def urlopen(req, timeout=30, proxy="", headers=None):
                 _identity_discriminator(req, ordered_headers),
                 decision["transport"])
 
+    # A rotated refresh token is single-use. A stale pooled connection can die
+    # after the server applied the POST, even before the first response byte.
+    single_use = req.has_header("X-refresh-token")
+
     def make_connection(decision):
         conn = _new_connection(
             scheme, host, port, proxy_info, timeout, route=decision)
         if decision["route"] != "bridge":
+            if single_use:
+                try:
+                    conn.connect()
+                except Exception as exc:
+                    conn.close()
+                    raise RefreshNotSent(exc) from exc
             return conn
         # http.client connects lazily on the first request. For a bridge route
         # that is too late: a failed local CONNECT must be visible before any
@@ -1979,6 +1996,10 @@ def urlopen(req, timeout=30, proxy="", headers=None):
         return conn
 
     def acquire_for(decision):
+        if single_use:
+            conn = make_connection(decision)
+            _POOL.note_created()
+            return conn, False
         return _POOL.acquire(
             pool_key(decision), timeout,
             lambda: make_connection(decision))
@@ -1986,6 +2007,10 @@ def urlopen(req, timeout=30, proxy="", headers=None):
     def bridge_failure(decision, exc):
         """Turn a pre-request bridge failure into a route or a clear error."""
         nonlocal route, route_fallback_used
+        if (single_use and decision.get("mode") == "node" and exc.reason in (
+                "bridge_local_io", "bridge_connect_timeout", "upstream_tls_or_connect_failed")):
+            # Strict mode can retry CONNECT on the same route, never downgrade.
+            raise RefreshNotSent(exc) from exc
         if route_fallback_used:
             raise TlsBridgeUnavailable(
                 getattr(exc, "reason", "connect_failed"),
@@ -2003,7 +2028,7 @@ def urlopen(req, timeout=30, proxy="", headers=None):
 
     # 只对可重放的 body（bytes/None）做安全重试：file-like 的 body 重发会从当前位置
     # 续读，第二条请求会残缺。本仓库的调用点全是 bytes，这个判断只是兜底。
-    replayable = req.data is None or isinstance(req.data, (bytes, bytearray, memoryview))
+    replayable = not single_use and (req.data is None or isinstance(req.data, (bytes, bytearray, memoryview)))
     retried = False
     while True:
         key = pool_key(route)
@@ -2044,7 +2069,7 @@ def urlopen(req, timeout=30, proxy="", headers=None):
         # keep-alive 就归还，Connection: close 或半截就丢弃）
         body = _read_error_body(resp)
         resp.close()
-        if 300 <= status < 400:
+        if 300 <= status < 400 and not single_use:
             # 重定向跟随（相对 Location、换主机、POST 降级 GET）交给 urllib 原路径，
             # 语义一字不改。代价是这一条请求会被发两次——3xx 在这条链路上不出现
             # （都是 JSON API），值得。

@@ -4,10 +4,12 @@ import copy
 from contextlib import contextmanager, nullcontext
 import datetime
 import hashlib
+import http.client
 import json
 import math
 import os
 import random
+import socket
 import ssl
 import sys
 import threading
@@ -322,6 +324,44 @@ def opener_for_proxy(proxy):
         return opener
 
 
+class _NoRefreshRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _RefreshHTTPSHandler(urllib.request.HTTPSHandler):
+    """Expose handshake failures on the non-pooled and SOCKS paths too."""
+
+    def __init__(self, socks=None):
+        super().__init__(context=wb_upstream_pool.shared_ssl_context() if socks else None)
+        self.socks = socks
+
+    def https_open(self, req):
+        base = wb_socks5.Socks5HTTPSConnection if self.socks else http.client.HTTPSConnection
+
+        class Connection(base):
+            def connect(self):
+                try:
+                    super().connect()
+                except OSError as exc:
+                    raise wb_upstream_pool.RefreshNotSent(exc) from exc
+
+        options = {"proxy_info": self.socks} if self.socks else {}
+        return self.do_open(Connection, req, context=self._context, **options)
+
+
+class _RefreshUncertain(Exception):
+    """The server may have rotated the credential before the reply was lost."""
+
+
+def _refresh_before_send(exc):
+    # urllib without the pool does not report the stage of a generic timeout.
+    # Only a DNS failure or refused connection is unambiguous on that path.
+    return (isinstance(exc, wb_upstream_pool.RefreshNotSent)
+            or isinstance(getattr(exc, "reason", exc), (socket.gaierror, ConnectionRefusedError,
+                                                        wb_upstream_pool.RefreshNotSent)))
+
+
 def urlopen(req, timeout=30, proxy=""):
     """urlopen honouring an optional per-account proxy, over a keep-alive pool.
 
@@ -341,19 +381,32 @@ def urlopen(req, timeout=30, proxy=""):
     bridge_required = (target_is_https
                        and wb_upstream_pool.tls_bridge_required())
     if bridge_required and not wb_upstream_pool.enabled():
-        raise RuntimeError("TLS bridge requires WB_UPSTREAM_KEEPALIVE to be enabled")
+        raise wb_upstream_pool.TlsBridgeUnavailable(
+            "keepalive_disabled", "TLS bridge requires WB_UPSTREAM_KEEPALIVE to be enabled")
     if wb_upstream_pool.enabled():
         try:
             return wb_upstream_pool.urlopen(req, timeout=timeout, proxy=proxy)
         except wb_upstream_pool.PoolBypass as exc:
             if bridge_required:
-                raise RuntimeError("TLS bridge cannot handle this proxy or redirect") from None
+                raise wb_upstream_pool.TlsBridgeUnavailable(
+                    "unsupported_proxy", "TLS bridge cannot handle this proxy or redirect") from None
             wb_upstream_pool.record_python_fallback(
                 getattr(exc, "reason", "proxy_unsupported"))
     elif target_is_https:
         # The bridge currently rides on the keep-alive path. Keep the fallback
         # visible instead of silently presenting urllib as the selected route.
         wb_upstream_pool.record_python_fallback("keepalive_disabled")
+    if req.has_header("X-refresh-token"):
+        # Never forward the refresh header to a redirect target. Preserve the
+        # default system proxy behaviour and the existing SOCKS TLS context.
+        socks = wb_socks5.parse_socks5_url(proxy) if proxy else None
+        handlers = [_NoRefreshRedirect(), _RefreshHTTPSHandler(socks)]
+        if socks:
+            handlers.append(wb_socks5.Socks5HTTPHandler(socks))
+        if proxy:
+            handlers.append(urllib.request.ProxyHandler({} if socks else {"http": proxy, "https": proxy}))
+        opener = urllib.request.build_opener(*handlers)
+        return opener.open(req, timeout=timeout)
     opener = opener_for_proxy(proxy)
     if opener is None:
         return urllib.request.urlopen(req, timeout=timeout)
@@ -366,7 +419,7 @@ def http_json(url, data=None, method=None, headers=None, timeout=30,
 
     Chinese networks and CDN edges routinely drop a TLS handshake with
     "SSL: UNEXPECTED_EOF_WHILE_READING"; a single retry almost always
-    succeeds, so every upstream call goes through here.
+    succeeds. A rotating credential may only retry a proven pre-send fault.
     """
     attempts = max(1, int(retries or 1))
     last = None
@@ -377,11 +430,22 @@ def http_json(url, data=None, method=None, headers=None, timeout=30,
             method=method or ("POST" if data is not None else "GET"),
             headers=headers or {},
         )
+        received = False
         try:
             with urlopen(req, timeout=timeout, proxy=proxy) as resp:
+                received = True
                 return json.loads(resp.read().decode("utf-8"))
         except Exception as exc:
             last = exc
+            if req.has_header("X-refresh-token"):
+                if is_tls_verify_error(exc) or isinstance(exc, wb_upstream_pool.TlsBridgeUnavailable):
+                    break
+                if received or not _refresh_before_send(exc):
+                    if isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500:
+                        break
+                    if isinstance(exc, urllib.error.HTTPError):
+                        exc.close()
+                    raise _RefreshUncertain("refresh result unknown") from exc
             if attempt >= attempts or not _retryable(exc):
                 break
             if log:
@@ -1775,6 +1839,33 @@ class CreditGuard:
                     account._credit_held = max(0.0, round(account._credit_held - cost, 10))
 
 
+def prepare_refresh(account, observed=None):
+    """Capture the attempt *before* a due check, request or delayed task.
+
+    A late 401 for an old credential must reuse a concurrent rotation. Keep the
+    zero-argument refresh interface for other account providers and callers.
+    """
+    if observed is None:
+        observed = getattr(account, "_refresh_result", None)
+
+    def run():
+        if observed is None:
+            return account.refresh()
+        with account._refresh_lock:
+            if account._retired or account.account_banned:
+                return False
+            if observed is not account._refresh_result:
+                return account._refresh_result[1]
+            # An explicit invalid_grant is not necessarily a ban, but retrying
+            # the rejected grant on every due check cannot renew it. Leave the
+            # existing operator-initiated refresh path available for legacy data.
+            if account.refresh_revoked:
+                return False
+            return account.refresh()
+
+    return run
+
+
 class Account(object):
     def __init__(self, data, path=None):
         data = data or {}
@@ -2092,7 +2183,8 @@ class Account(object):
         # the same account at once; without a lock the upstream rotates the
         # refresh token concurrently and the last writer wins, so a freshly
         # minted token can be overwritten by a stale snapshot.
-        self._refresh_lock = threading.Lock()
+        self._refresh_lock = threading.RLock()
+        self._refresh_result = (0, False)
         self._save_lock = threading.Lock()
         self._retired = False
         # Guards fetch_credits(). The background refresher and the sign-in /
@@ -2177,6 +2269,10 @@ class Account(object):
             "lastAuthError": last_auth_error,
             "lastAuthErrorAt": last_auth_error_at,
         }
+        if self._uncertain_refresh:
+            out["uncertainRefreshDigest"] = self._uncertain_refresh
+            if self.auth_failed_401:
+                out["uncertainAccessRejected"] = True
         if self.warmup_until > 0:
             out["warmupUntil"] = self.warmup_until
         if self.device_id:
@@ -2319,6 +2415,7 @@ class Account(object):
             "hasRefreshToken": bool(self.refresh_token),
             "refreshRevoked": bool(self.refresh_revoked),
             "refreshRevocationConfirmed": self.refresh_revocation_confirmed,
+            "refreshUncertain": bool(self._uncertain_refresh),
             "nonRenewable": is_non_renewable,
             "authFailed401": bool(self.auth_failed_401),
             "lastAuthError": self.last_auth_error or None,
@@ -2689,13 +2786,18 @@ class Account(object):
                 and not self.refresh_revocation_confirmed)
 
     def _load_refresh_state(self, data):
+        self._uncertain_refresh = ""
+        if data.get("uncertainRefreshDigest") and self.refresh_token and (
+                data["uncertainRefreshDigest"] == self._refresh_digest()):
+            self._uncertain_refresh = data["uncertainRefreshDigest"]
         self.refresh_revoked = bool(data.get("refreshRevoked")) and not self.is_api_key
         error = str(data.get("lastAuthError") or "")
         diagnostic = _refresh_revocation_diagnostic(error) if self.refresh_revoked else ""
         self.last_auth_error = diagnostic or error[:500]
         # A future local exp does not override an explicit upstream revocation.
         self.token_expired = not self.access_token or bool(diagnostic)
-        self.auth_failed_401 = diagnostic.startswith("HTTP 401")
+        self.auth_failed_401 = diagnostic.startswith("HTTP 401") or bool(
+            self._uncertain_refresh and data.get("uncertainAccessRejected") is True)
         if diagnostic:
             self.enabled = False
         try:
@@ -3382,7 +3484,7 @@ class Account(object):
         return str(model).strip().lower() in self.disabled_models
 
     def ready(self, model=None, refresh=True, skip_reserve=False):
-        if (self.account_banned or not self.enabled
+        if (self._retired or self.account_banned or not self.enabled
                 or not self.access_token or getattr(self, "token_expired", False)):
             return False
         # 人工黑名单排在最前：它是静态配置（最便宜），而且在语义上优先于所有
@@ -3414,7 +3516,10 @@ class Account(object):
         # that model is refused here.
         if self.model_token_limit_blocked(model):
             return False
+        observed = self._refresh_result
         exp = self.expires_at or jwt_exp(self.access_token)
+        if self._uncertain_refresh or self.refresh_revoked:
+            return (not exp or exp > time.time()) and not self.auth_failed_401
         if not exp:
             return True
         remaining = exp - time.time()
@@ -3430,10 +3535,12 @@ class Account(object):
                 # 算成不可用。刷新是网络动作，探针不该因它抖动，也不该把一
                 # 次失败放大成每个模型一次重试。
                 return True
-            return self.refresh()
+            return prepare_refresh(self, observed)() or (
+                bool(self._uncertain_refresh) and exp > time.time()
+                and not self.auth_failed_401 and not self._retired)
         if not refresh:
             return True
-        return self.refresh()
+        return prepare_refresh(self, observed)()
 
     def is_cli_identity(self):
         """出站身份是不是官方 CodeBuddy CLI（决定 chat 的 wire 形态）。"""
@@ -3682,11 +3789,33 @@ class Account(object):
         return wb_identity.endpoint_for(self.realm, self.product)[0]
 
     def refresh(self):
-        # Serialise refreshes per account, then re-check inside the lock: the
-        # upstream rotates the refresh token, so two concurrent refreshes can
-        # make the second one send a token that the first already consumed.
+        observed = self._refresh_result
         with self._refresh_lock:
-            return self._refresh_locked()
+            if self._retired or self.account_banned:
+                return False
+            if observed is not self._refresh_result:
+                return self._refresh_result[1]
+            ok = False
+            try:
+                ok = self._refresh_locked() and not self._retired
+                return ok
+            finally:
+                # Publish failures too, so queued callers don't retry in turn.
+                self._refresh_result = (observed[0] + 1, ok)
+
+    def _refresh_digest(self):
+        return hashlib.sha256(self.refresh_token.encode("utf-8")).hexdigest()
+
+    def _mark_refresh_uncertain(self):
+        # Never replay an ambiguous exchange, including after restart. A new
+        # grant has a different digest. Keep any still-valid access token.
+        self._uncertain_refresh = self._refresh_digest()
+        self.last_auth_error = "凭证刷新结果未知，已暂停重复提交，请重新授权"
+        self.last_auth_error_at = time.time()
+        self._set_last_error(self.last_auth_error)
+        if self.path and os.path.isdir(os.path.dirname(self.path)):
+            self.save(os.path.dirname(self.path))
+        return False
 
     def _refresh_locked(self):
         # Only the Go owner may rotate the credential, including during manual probes.
@@ -3703,6 +3832,11 @@ class Account(object):
             self.token_expired = True
             self._set_last_error("no refresh token; sign in again")
             return False
+        if self._uncertain_refresh:
+            if self._uncertain_refresh == self._refresh_digest():
+                self._set_last_error(self.last_auth_error)
+                return False
+            self._uncertain_refresh = ""
         cfg = get_realm_config(self.realm)
         url = cfg["chat_upstream"] + REFRESH_PATH
         headers = {
@@ -3735,8 +3869,12 @@ class Account(object):
         try:
             payload = http_json(url, data=b"{}", method="POST", headers=headers, timeout=30,
                                 proxy=self.proxy)
+        except _RefreshUncertain:
+            return self._mark_refresh_uncertain()
         except Exception as exc:
             error = _format_http_error(exc, limit=65536)
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
             diagnostic = _refresh_revocation_diagnostic(error)
             err_msg = diagnostic or error[:300]
             if diagnostic or is_refresh_revoked_error(err_msg):
@@ -3770,13 +3908,13 @@ class Account(object):
             else:
                 self._set_last_error("refresh failed: %s" % err_msg, detail=err_msg)
             return False
-        data = (payload.get("data") or {})
-        data = data.get("data") or data
-        token = data.get("accessToken")
-        if not token:
-            self.token_expired = True
-            self._set_last_error("refresh returned no token (%s)" % payload.get("msg"))
-            return False
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if isinstance(data, dict):
+            data = data.get("data") or data
+        token = data.get("accessToken") if isinstance(data, dict) else None
+        if not isinstance(token, str) or not token.strip() or (
+                data.get("refreshToken") is not None and not isinstance(data["refreshToken"], str)):
+            return self._mark_refresh_uncertain()
         self.access_token = token
         self.refresh_token = data.get("refreshToken") or self.refresh_token
         self.expires_at = jwt_exp(token) or self.expires_at
@@ -4796,7 +4934,7 @@ class Account(object):
                 break
         return accounts
 
-    def _recover_billing_auth(self, err_str, retry_request):
+    def _recover_billing_auth(self, err_str, retry_request, renew):
         """Recover a credential-shaped billing failure without parking healthy accounts.
 
         Returns ``(True, response)`` when a refresh + retry succeeded, or
@@ -4809,7 +4947,7 @@ class Account(object):
             self._set_last_error("登录已过期，请重新登录", detail=err_str)
             return False, {"ok": False, "error": "登录已过期，请在账号管理页重新扫码登录", "need_relogin": True}
         try:
-            refreshed = bool(self.refresh())
+            refreshed = bool(renew())
         except Exception as refresh_exc:
             refresh_err = _format_http_error(refresh_exc)
             if _auth_failure_text(refresh_err):
@@ -4873,6 +5011,7 @@ class Account(object):
 
     def _fetch_credits_cn_detailed(self):
         cfg = get_realm_config(self.realm)
+        renew = prepare_refresh(self)
         headers = self.headers(purpose="billing")
         headers["X-Client-Platform"] = "web"
         base_billing = cfg["billing_upstream"]
@@ -4891,7 +5030,7 @@ class Account(object):
                 h["X-Client-Platform"] = "web"
                 return http_json(summary_url, data=b"{}", method="POST", headers=h,
                                  timeout=15, proxy=self.proxy)
-            ok, recovered = self._recover_billing_auth(err_str, _retry_summary)
+            ok, recovered = self._recover_billing_auth(err_str, _retry_summary, renew)
             if not ok:
                 return recovered
             s_res = recovered
@@ -5015,6 +5154,7 @@ class Account(object):
             "PackageEndTimeRangeEnd": "2036-01-01 00:00:00",
         }
         url = cfg["billing_upstream"] + GET_RESOURCE_PATH
+        renew = prepare_refresh(self)
         headers = self.headers(purpose="billing")
         try:
             res = http_json(url, data=json.dumps(body).encode(), method="POST", headers=headers,
@@ -5026,7 +5166,7 @@ class Account(object):
                     h = self.headers(purpose="billing")
                     return http_json(url, data=json.dumps(body).encode(), method="POST", headers=h,
                                      timeout=30, proxy=self.proxy)
-                ok, recovered = self._recover_billing_auth(err_str, _retry_fallback)
+                ok, recovered = self._recover_billing_auth(err_str, _retry_fallback, renew)
                 if not ok:
                     return recovered
                 res = recovered
@@ -5553,8 +5693,9 @@ class Account(object):
             if not self.refresh_revocation_confirmed:
                 self.token_expired = False
                 self.auth_failed_401 = False
-                self.last_auth_error = ""
-                self.last_auth_error_at = 0.0
+                if not self._uncertain_refresh:
+                    self.last_auth_error = ""
+                    self.last_auth_error_at = 0.0
 
     def throttle_wait(self, model=None):
         """Seconds until this account can serve `model` again (0 = right now)."""
@@ -6278,6 +6419,10 @@ class AccountPool(object):
             if existing is not None:
                 account.added_at = existing.added_at
                 account.path = existing.path
+                if existing._uncertain_refresh and existing.refresh_token == account.refresh_token:
+                    account._uncertain_refresh = existing._uncertain_refresh
+                    account.last_auth_error = existing.last_auth_error
+                    account.last_auth_error_at = existing.last_auth_error_at
                 # Re-login / re-import must not bypass an upstream ban:
                 # only an explicit operator enable clears it.
                 if getattr(existing, "account_banned", False):

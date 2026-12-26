@@ -12,6 +12,7 @@ import os
 import threading
 import time
 import random
+import wb_accounts
 import wb_tasks
 import wb_quota_scan
 import wb_settings
@@ -695,6 +696,7 @@ class Scheduler:
                               else "缺少 refresh token" if no_rt else "刷新凭据失效")
                     self.log(f"跳过账号 [{uid8}] 保活：不可续期（{why_nr}），请重新登录")
                 else:
+                    renew = wb_accounts.prepare_refresh(acc)
                     exp = acc.expires_at or 0
                     confirmed_401 = bool(getattr(acc, "auth_failed_401", False))
                     if keepalive_due(exp, confirmed_401=confirmed_401):
@@ -707,7 +709,7 @@ class Scheduler:
                             detail = "到期时间未知"
                         self.log(f"账号 [{uid8}] Token {detail}，执行主动保活刷新...")
                         acct_touched = _pause_if_needed(acct_touched)
-                        if acc.refresh():
+                        if renew():
                             refreshed_count += 1
                             self.log(f"✓ 账号 [{uid8}] Token 自动保活刷新成功")
                         else:

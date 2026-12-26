@@ -360,7 +360,7 @@ def account_inflight_snapshot():
         return dict(app._ACCOUNT_INFLIGHT)
 
 
-def schedule_500_token_refresh(account, delay=60.0):
+def schedule_500_token_refresh(account, delay=60.0, renew=None):
     """无业务码上游 500 后的延迟后台凭证刷新（同账号 5 分钟去重）。
 
     仅对可刷新 OAuth 账号生效；API Key、缺少 refresh_token 或已确认吊销的账号直接跳过。
@@ -378,9 +378,13 @@ def schedule_500_token_refresh(account, delay=60.0):
             return False
         app._TOKEN_REFRESH_500_PENDING[account.uid] = now + 300.0
 
+    renew = renew or wb_accounts.prepare_refresh(account)
+
     def _do_refresh():
+        if getattr(account, "_retired", False):
+            return
         try:
-            ok = bool(account.refresh())
+            ok = bool(renew())
             if ((ok or getattr(account, "refresh_revocation_confirmed", getattr(account, "refresh_revoked", False)))
                     and callable(getattr(account, "save", None))
                     and app.ACCOUNTS_DIR and os.path.isdir(app.ACCOUNTS_DIR)):

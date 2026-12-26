@@ -489,6 +489,7 @@ def _open_upstream(payload, session_key, realm, prebuilt_body, allow_product_swi
                 conv_id = wb_identity.conversation_id_for(account.uid, session_key)
             else:
                 conv_id = None
+            renew = wb_accounts.prepare_refresh(account)
             req_headers = account.headers(
                 purpose="chat", session_key=session_key,
                 turn_request_id=turn_request_id, model=model,
@@ -819,12 +820,13 @@ def _open_upstream(payload, session_key, realm, prebuilt_body, allow_product_swi
                     if account.uid not in refreshed:
                         refreshed.add(account.uid)
                         try:
-                            refreshed_ok = account.refresh()
+                            refreshed_ok = renew()
                         except Exception as refresh_exc:
                             refreshed_ok = False
                             app.log("account %s: token refresh after 401 failed: %s"
                                 % (account.uid[:8], app.exc_detail(refresh_exc, 160)))
                         if refreshed_ok:
+                            account.auth_failed_401 = False
                             app.log("account %s: HTTP 401, token refreshed; retrying the same account"
                                 % account.uid[:8])
                             tried.discard(account.uid)
@@ -950,7 +952,7 @@ def _open_upstream(payload, session_key, realm, prebuilt_body, allow_product_swi
                         # 不记账号失败、不打冷却；换号继续，并在 60 秒后后台刷新该账号凭证。
                         app.log("upstream 500 for '%s' (code -), not charging account; "
                             "token refresh scheduled in 60s" % model, level="WARN")
-                        app.schedule_500_token_refresh(account)
+                        app.schedule_500_token_refresh(account, renew=renew)
                     else:
                         charge_account(account, "HTTP %d" % exc.code, unknown=False)
                         app.log("upstream %s for '%s' (code %s), retrying (fails=%d)"

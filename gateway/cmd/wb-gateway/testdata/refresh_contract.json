@@ -1,0 +1,13 @@
+[
+  {"name":"rotation", "status":200, "body":{"data":{"accessToken":"$new","refreshToken":"next"}}, "outcome":"rotated"},
+  {"name":"nested", "status":200, "body":{"data":{"data":{"accessToken":"$new"}}}, "outcome":"retained"},
+  {"name":"explicit", "status":401, "body":{"code":12153,"msg":"invalid_grant: refresh token revoked"}, "outcome":"revoked"},
+  {"name":"external", "status":400, "body":{"data":{"externalRevocation":true}}, "outcome":"revoked"},
+  {"name":"code-only", "status":401, "body":{"code":12153}, "outcome":"rejected"},
+  {"name":"invalid-grant", "status":400, "body":{"error":"invalid_grant"}, "outcome":"rejected"},
+  {"name":"negative-marker", "status":401, "body":{"externalRevocation":false}, "outcome":"rejected"},
+  {"name":"redirect", "status":302, "body":{}, "outcome":"rejected"},
+  {"name":"server-error", "status":503, "body":{"msg":"refresh token revoked"}, "outcome":"rejected"},
+  {"name":"missing-token", "status":200, "body":{"data":{}}, "outcome":"rejected"},
+  {"name":"lost-reply", "status":0, "body":{}, "outcome":"rejected"}
+]
