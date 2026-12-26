@@ -153,8 +153,14 @@ func (d diskCredential) bind(id accountSource, a dispatch.Account, p *deepPolicy
 	if d.file.path == "" || d.AccountBanned || d.TokenExpired || d.Enabled != nil && !*d.Enabled || d.RestrictedUntil > float64(now) || d.CooldownUntil > float64(now) || d.Capped {
 		return empty, false
 	}
-	if d.ProxySlot != "" && a.Proxy == "" || d.ProxySlot == "" && d.Proxy != "" && d.Proxy != a.Proxy {
+	if d.ProxySlot != "" && a.Proxy == "" {
 		return empty, false
+	}
+	if d.ProxySlot == "" && d.Proxy != "" {
+		expected := diskResolveProxyTemplate(strings.TrimSpace(d.Proxy), id.uid)
+		if expected != a.Proxy {
+			return empty, false
+		}
 	}
 	expires := localEpoch(d.ExpiresAt)
 	token := d.AccessToken

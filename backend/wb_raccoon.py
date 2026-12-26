@@ -283,6 +283,10 @@ class RaccoonBadRequest(RaccoonError):
     pass
 
 
+class RaccoonSlotFullError(RaccoonBadRequest):
+    """Raised when binding or enabling a Raccoon account exceeds slot max_accounts."""
+
+
 class RaccoonNotFound(RaccoonError):
     pass
 
@@ -4509,8 +4513,39 @@ def invalidate_overview():
     _HEALTH_CACHE["at"] = 0.0
 
 
-def enable(config, uid):
-    if not pool_for(config["accounts_dir"], trigger_auto=False).enable(uid):
+def _check_slot_cap(pool, slot_id, exclude_uid="", extra_bound=0):
+    slot_id = str(slot_id or "").strip()
+    if not slot_id:
+        return
+    slot = wb_settings.find_proxy_slot(pool.accounts_dir, slot_id)
+    if not slot:
+        return
+    try:
+        max_accounts = max(0, int(slot.get("max_accounts") or 0))
+    except (TypeError, ValueError):
+        max_accounts = 0
+    if max_accounts <= 0:
+        return
+    with pool._lock:
+        bound = sum(
+            1 for a in pool.accounts
+            if a.proxy_slot == slot_id and not a.disabled and a.uid != exclude_uid
+        ) + max(0, int(extra_bound or 0))
+    if bound >= max_accounts:
+        raise RaccoonSlotFullError(
+            "proxy slot %s is full (%d/%d enabled accounts)"
+            % (slot_id, bound, max_accounts)
+        )
+
+
+def enable(config, uid, extra_bound=0):
+    pool = pool_for(config["accounts_dir"], trigger_auto=False)
+    acct = pool.get(uid)
+    if acct is None:
+        raise RaccoonNotFound("account not found")
+    if acct.disabled and acct.proxy_slot:
+        _check_slot_cap(pool, acct.proxy_slot, exclude_uid=acct.uid, extra_bound=extra_bound)
+    if not pool.enable(uid):
         raise RaccoonNotFound("account not found")
     invalidate_overview()
     return {"ok": True, "message": "已启用 %s" % uid}
@@ -4829,7 +4864,7 @@ def export_accounts(config, uids=None):
     }
 
 
-def set_all(config, enabled, uids=None, group=None, reason=""):
+def set_all(config, enabled, uids=None, group=None, reason="", extra_counts=None):
     pool = pool_for(config["accounts_dir"], trigger_auto=False)
     uid_set = _normalize_uids(uids)
     group_val = str(group or "").strip() if group is not None else None
@@ -4839,43 +4874,61 @@ def set_all(config, enabled, uids=None, group=None, reason=""):
         and (group_val is None or acct.group == group_val)
     ]
     updated = 0
+    skipped_full = 0
     for acct in targets:
         if enabled:
+            if acct.disabled and acct.proxy_slot:
+                extra = int((extra_counts or {}).get(acct.proxy_slot, 0) or 0)
+                try:
+                    _check_slot_cap(pool, acct.proxy_slot, exclude_uid=acct.uid, extra_bound=extra)
+                except RaccoonSlotFullError:
+                    skipped_full += 1
+                    continue
             if pool.enable(acct.uid):
                 updated += 1
         else:
             if pool.disable(acct.uid, reason=reason or "manual disable"):
                 updated += 1
     invalidate_overview()
+    msg = ("已启用 %d 个小浣熊账号" if enabled else "已停用 %d 个小浣熊账号") % updated
+    if skipped_full:
+        msg += "（%d 个因代理槽已满额跳过）" % skipped_full
     return {
         "ok": True,
         "enabled": bool(enabled),
         "updated": updated,
+        "skipped_full": skipped_full,
         "total": len(targets),
-        "message": ("已启用 %d 个小浣熊账号" if enabled else "已停用 %d 个小浣熊账号") % updated,
+        "message": msg,
     }
 
 
-def auto_assign_slots(config, uids=None):
+def auto_assign_slots(config, uids=None, extra_counts=None):
     slots = [s for s in wb_settings.proxy_slots(config["accounts_dir"]) if s.get("enabled")]
     if not slots:
         raise RaccoonBadRequest("没有已启用的代理槽")
     pool = pool_for(config["accounts_dir"], trigger_auto=False)
     uid_set = _normalize_uids(uids)
     valid_ids = [s["id"] for s in slots]
-    counts = {sid: 0 for sid in valid_ids}
+    caps = {s["id"]: max(0, int(s.get("max_accounts") or 0)) for s in slots}
+    counts = {sid: int((extra_counts or {}).get(sid, 0) or 0) for sid in valid_ids}
     for acct in list(pool.accounts):
-        if acct.proxy_slot in counts:
+        if acct.proxy_slot in counts and not acct.disabled:
             counts[acct.proxy_slot] += 1
     assigned = 0
     skipped = 0
+    skipped_full = 0
     for acct in list(pool.accounts):
         if uid_set is not None and acct.uid not in uid_set:
             continue
         if acct.disabled or acct.proxy_slot:
             skipped += 1
             continue
-        chosen = min(valid_ids, key=lambda sid: (counts[sid], sid))
+        eligible = [sid for sid in valid_ids if caps[sid] == 0 or counts[sid] < caps[sid]]
+        if not eligible:
+            skipped_full += 1
+            continue
+        chosen = min(eligible, key=lambda sid: (counts[sid], sid))
         counts[chosen] += 1
         with acct._lock:
             acct.proxy_slot = chosen
@@ -4885,11 +4938,20 @@ def auto_assign_slots(config, uids=None):
     if assigned:
         pool.apply_proxy_slots(slots)
         invalidate_overview()
+    if assigned:
+        msg = "已为 %d 个小浣熊账号分配代理出口" % assigned
+        if skipped_full:
+            msg += "（%d 个因代理槽已满额未分配）" % skipped_full
+    elif skipped_full:
+        msg = "没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）"
+    else:
+        msg = "没有可分配的未绑定账号"
     return {
         "ok": True,
         "assigned": assigned,
         "skipped": skipped,
-        "message": ("已为 %d 个小浣熊账号分配代理出口" % assigned) if assigned else "没有可分配的未绑定账号",
+        "skipped_full": skipped_full,
+        "message": msg,
     }
 
 
@@ -4897,12 +4959,14 @@ def apply_proxy_slots(accounts_dir, slots=None):
     pool_for(accounts_dir, trigger_auto=False).apply_proxy_slots(slots)
 
 
-def set_proxy_slot(config, uid, slot_id):
+def set_proxy_slot(config, uid, slot_id, extra_bound=0):
     pool = pool_for(config["accounts_dir"], trigger_auto=False)
     acct = pool.get(uid)
     if acct is None:
         raise RaccoonNotFound("account not found")
     slot_id = str(slot_id or "").strip()
+    if slot_id and slot_id != acct.proxy_slot and not acct.disabled:
+        _check_slot_cap(pool, slot_id, exclude_uid=acct.uid, extra_bound=extra_bound)
     with acct._lock:
         acct.proxy_slot = slot_id
         acct.auth["proxySlot"] = slot_id

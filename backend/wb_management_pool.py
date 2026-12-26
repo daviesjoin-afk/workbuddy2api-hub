@@ -946,13 +946,19 @@ def probe_proxy_exit(proxy_url, timeout=12):
             return "", "empty proxy url"
     except Exception as exc:
         return "", str(exc)[:160]
-    deadline = time.monotonic() + max(1.0, float(timeout or 12))
+    total_timeout = max(1.0, float(timeout or 12))
+    deadline = time.monotonic() + total_timeout
+    url_count = len(_PROXY_EXIT_PROBE_URLS)
     first_error = ""
     for idx, (url, mode) in enumerate(_PROXY_EXIT_PROBE_URLS):
         remaining = deadline - time.monotonic()
         if remaining <= 0.2:
             break
-        per_timeout = min(float(timeout or 12), remaining)
+        left_urls = url_count - idx
+        if left_urls > 1:
+            per_timeout = min(remaining, max(2.0, total_timeout / float(url_count)))
+        else:
+            per_timeout = remaining
         try:
             headers = {} if idx == 0 else {"User-Agent": "curl/8.0"}
             req = urllib.request.Request(url, method="GET", headers=headers)
@@ -1059,6 +1065,13 @@ def proxy_slots_view():
     except Exception:
         # CodeArts is optional; a broken account file must not take down the
         # WorkBuddy proxy-slot panel.
+        pass
+    try:
+        for account in wb_raccoon.pool_for(app.ACCOUNTS_DIR, trigger_auto=False).accounts:
+            slot_id = account.proxy_slot
+            if slot_id and not account.disabled:
+                counts[slot_id] = counts.get(slot_id, 0) + 1
+    except Exception:
         pass
     out = []
     for entry in wb_settings.proxy_slots(app.ACCOUNTS_DIR):

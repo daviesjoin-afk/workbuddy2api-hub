@@ -1351,7 +1351,8 @@ class Account(object):
         self.proxy_slot = str(data.get("proxySlot") or "").strip()
         self.proxy_legacy = str(data.get("proxy") or "").strip()
         # Runtime-resolved value; recomputed by AccountPool.apply_proxy_slots().
-        self.proxy = self.proxy_legacy
+        self.proxy = (wb_settings.resolve_proxy_url(self.proxy_legacy, uid=self.uid)
+                      if self.proxy_legacy else "")
         self.enabled = data.get("enabled", True)
         # Task participation is independent of API dispatch: an account can be
         # disabled for traffic but still run check-in / growth / travel / daily
@@ -5697,15 +5698,43 @@ class AccountPool(object):
         except (TypeError, ValueError):
             return 0
 
-    def _slot_enabled_bound_locked(self, slot_id, exclude_uid="", extra_bound=0):
-        count = sum(
-            1 for a in self.accounts
+    def _slot_used_locked(self, slot_id, exclude_uid="", extra_bound=0,
+                          ignore_login_state="", now=None):
+        """Count seats occupied on a slot (enabled accounts, pending logins, reservations)."""
+        occupied_uids = {
+            a.uid for a in self.accounts
             if a.proxy_slot == slot_id and a.enabled and a.uid != exclude_uid
-        )
+        }
+        count = len(occupied_uids)
         en_res = getattr(self, "_enable_slot_reserved", None)
         if isinstance(en_res, dict):
             count += en_res.get(slot_id, 0)
+        cap_res = getattr(self, "_login_slot_cap_reserved", None)
+        if isinstance(cap_res, dict):
+            count += cap_res.get(slot_id, 0)
+        login_res = getattr(self, "_login_slot_reserved", None)
+        if login_res and slot_id in login_res:
+            count += 1
+        now_ts = time.time() if now is None else float(now)
+        logins = getattr(self, "logins", None)
+        if isinstance(logins, dict):
+            for st, info in logins.items():
+                if st == ignore_login_state or not isinstance(info, dict):
+                    continue
+                if info.get("proxy_slot") != slot_id:
+                    continue
+                if now_ts - float(info.get("created", 0) or 0) > LOGIN_TTL_SECONDS:
+                    continue
+                ruid = str(info.get("relogin_uid") or "").strip()
+                if ruid and ruid in occupied_uids:
+                    continue
+                count += 1
         return count + max(0, int(extra_bound or 0))
+
+    def _slot_enabled_bound_locked(self, slot_id, exclude_uid="", extra_bound=0):
+        return self._slot_used_locked(
+            slot_id, exclude_uid=exclude_uid, extra_bound=extra_bound
+        )
 
     def set_enabled(self, uid, enabled, tasks_enabled=None, extra_bound=0):
         enabling = bool(enabled)
@@ -5854,7 +5883,10 @@ class AccountPool(object):
                         slot["url"], uid=account.uid
                     )
                 else:
-                    account.proxy = account.proxy_legacy
+                    account.proxy = (
+                        wb_settings.resolve_proxy_url(account.proxy_legacy, uid=account.uid)
+                        if account.proxy_legacy else ""
+                    )
 
     def apply_reserve_credits(self, values=None, free_models=None):
         """Re-resolve the low-credit guard for every account.
@@ -6078,15 +6110,17 @@ class AccountPool(object):
         self.apply_proxy_slots()
         return account.public()
 
-    def _try_save_enabled_respecting_cap(self, account, enabled):
+    def _try_save_enabled_respecting_cap(self, account, enabled, extra_counts=None):
         enabling = bool(enabled)
         reserved_slot = ""
         with self._lock:
             if enabling and not account.enabled and account.proxy_slot:
                 max_accounts = self._slot_max_accounts(account.proxy_slot)
                 if max_accounts > 0:
+                    extra = int((extra_counts or {}).get(account.proxy_slot, 0) or 0)
                     bound = self._slot_enabled_bound_locked(
-                        account.proxy_slot, exclude_uid=account.uid
+                        account.proxy_slot, exclude_uid=account.uid,
+                        extra_bound=extra,
                     )
                     if bound >= max_accounts:
                         self.log(
@@ -6114,21 +6148,25 @@ class AccountPool(object):
                             en_res.pop(reserved_slot, None)
         return True
 
-    def set_all_enabled(self, enabled, realm=None):
+    def set_all_enabled(self, enabled, realm=None, extra_counts=None):
         with self._lock:
             targets = [a for a in self.accounts if not realm or a.realm == realm]
         for account in targets:
-            self._try_save_enabled_respecting_cap(account, enabled)
+            self._try_save_enabled_respecting_cap(
+                account, enabled, extra_counts=extra_counts
+            )
         self.apply_proxy_slots()
 
-    def set_enabled_many(self, uids, enabled):
+    def set_enabled_many(self, uids, enabled, extra_counts=None):
         """Enable/disable exactly the selected accounts (no pool._lock held during save)."""
         wanted = {str(uid) for uid in uids if uid}
         with self._lock:
             targets = [a for a in self.accounts if str(a.uid) in wanted]
         changed = []
         for account in targets:
-            if self._try_save_enabled_respecting_cap(account, enabled):
+            if self._try_save_enabled_respecting_cap(
+                account, enabled, extra_counts=extra_counts
+            ):
                 changed.append(account.uid)
         self.apply_proxy_slots()
         return changed
@@ -6152,7 +6190,7 @@ class AccountPool(object):
             changed.append(account.uid)
         return changed
 
-    def set_group_enabled(self, group, enabled):
+    def set_group_enabled(self, group, enabled, extra_counts=None):
         """Enable/disable exactly the accounts carrying one non-empty group."""
         group = str(group or "").strip()
         if not group:
@@ -6161,7 +6199,9 @@ class AccountPool(object):
             targets = [a for a in self.accounts if a.group == group]
         changed = []
         for account in targets:
-            if self._try_save_enabled_respecting_cap(account, enabled):
+            if self._try_save_enabled_respecting_cap(
+                account, enabled, extra_counts=extra_counts
+            ):
                 changed.append(account.uid)
         self.apply_proxy_slots()
         return changed
@@ -6668,7 +6708,8 @@ class AccountPool(object):
             return None, "is ambiguous"
         return None, "was not found"
 
-    def _login_proxy(self, slot_id=None, taken_slots=(), slot_counts=None, cap_token=None):
+    def _login_proxy(self, slot_id=None, taken_slots=(), slot_counts=None,
+                     cap_token=None, relogin_uid=None, realm=None, relogin_out=None):
         """Resolve the egress used by one OAuth login (start + poll).
 
         Order: explicit slot id > LOGIN_SLOT_AUTO (a random enabled slot that
@@ -6677,6 +6718,8 @@ class AccountPool(object):
         this option existed - configured slots are only used when asked for.
         Random rather than list order, so new accounts spread over the free
         exits instead of always taking the head of the list.
+        An explicit slot reserved via ``relogin_uid`` may reuse the seat
+        currently held by that same account (same slot + same realm).
         Returns (slot_id, proxy_url); ("", "") means direct. An auto-picked
         slot is reserved until start_login records (or drops) its state, so two
         concurrent logins cannot pick the same slot; logins past their TTL no
@@ -6690,26 +6733,24 @@ class AccountPool(object):
         for s in slots:
             if s["id"] == wanted:
                 max_accounts = max(0, int(s.get("max_accounts") or 0))
-                if max_accounts > 0:
-                    with self._lock:
+                clean_relogin = ""
+                with self._lock:
+                    if relogin_uid:
+                        acct = self.get(str(relogin_uid).strip())
+                        if (acct is not None
+                                and acct.proxy_slot == wanted
+                                and (not realm or acct.realm == realm)):
+                            clean_relogin = acct.uid
+                    if max_accounts > 0:
                         cap_res = getattr(self, "_login_slot_cap_reserved", None)
                         if cap_res is None:
                             cap_res = {}
                             self._login_slot_cap_reserved = cap_res
                         extra = int((slot_counts or {}).get(wanted, 0) or 0)
-                        bound = self._slot_enabled_bound_locked(
-                            wanted, extra_bound=extra
+                        used = self._slot_used_locked(
+                            wanted, exclude_uid=clean_relogin,
+                            extra_bound=extra, now=now,
                         )
-                        pending = sum(
-                            1 for info in self.logins.values()
-                            if info.get("proxy_slot") == wanted
-                            and now - info.get("created", 0) <= LOGIN_TTL_SECONDS
-                        )
-                        in_flight = (
-                            cap_res.get(wanted, 0)
-                            + (1 if wanted in self._login_slot_reserved else 0)
-                        )
-                        used = bound + pending + in_flight
                         if used >= max_accounts:
                             raise LoginProxySlotError(
                                 "proxy slot %s is full (%d/%d)"
@@ -6718,9 +6759,16 @@ class AccountPool(object):
                         cap_res[wanted] = cap_res.get(wanted, 0) + 1
                         if cap_token is not None:
                             cap_token.append(wanted)
-                resolved_url = wb_settings.resolve_proxy_url(
-                    s["url"], session_seed="login-" + uuid.uuid4().hex
-                )
+                if clean_relogin and relogin_out is not None:
+                    relogin_out.append(clean_relogin)
+                if clean_relogin:
+                    resolved_url = wb_settings.resolve_proxy_url(
+                        s["url"], uid=clean_relogin
+                    )
+                else:
+                    resolved_url = wb_settings.resolve_proxy_url(
+                        s["url"], session_seed="login-" + uuid.uuid4().hex
+                    )
                 return s["id"], resolved_url
         if wanted != LOGIN_SLOT_AUTO:
             raise LoginProxySlotError(
@@ -6745,14 +6793,17 @@ class AccountPool(object):
         return pick["id"], resolved_url
 
     def start_login(self, realm="intl", platform="CLI", proxy_slot=None,
-                    taken_slots=(), slot_counts=None):
+                    taken_slots=(), slot_counts=None, relogin_uid=None):
         auto_slot = str(proxy_slot or "").strip() == LOGIN_SLOT_AUTO
         cap_token = []
+        relogin_out = []
         slot_id, proxy_url = self._login_proxy(
-            proxy_slot, taken_slots, slot_counts=slot_counts, cap_token=cap_token
+            proxy_slot, taken_slots, slot_counts=slot_counts,
+            cap_token=cap_token, relogin_uid=relogin_uid,
+            realm=realm, relogin_out=relogin_out,
         )
         try:
-            return self._start_login(realm, platform, slot_id, proxy_url, auto_slot)
+            started = self._start_login(realm, platform, slot_id, proxy_url, auto_slot)
         finally:
             if auto_slot and slot_id:  # explicit picks never reserved anything in _login_slot_reserved
                 with self._lock:
@@ -6767,6 +6818,16 @@ class AccountPool(object):
                                 cap_res[sid] = left
                             else:
                                 cap_res.pop(sid, None)
+        if relogin_out and isinstance(started, dict):
+            state = started.get("state")
+            if state:
+                with self._lock:
+                    entry = self.logins.get(state)
+                    if isinstance(entry, dict):
+                        entry["relogin_uid"] = relogin_out[0]
+            started = dict(started)
+            started["reloginUid"] = relogin_out[0]
+        return started
 
     def _start_login(self, realm, platform, slot_id, proxy_url, auto_slot):
         cfg = get_realm_config(realm)
@@ -6793,7 +6854,7 @@ class AccountPool(object):
         return {"state": state, "authUrl": auth_url, "realm": realm,
                 "platform": platform, "proxySlot": slot_id, "proxy": proxy_url}
 
-    def poll_login(self, state):
+    def poll_login(self, state, extra_bound=0):
         state = str(state or "").strip()
         with self._lock:
             info = self.logins.get(state)
@@ -6867,7 +6928,44 @@ class AccountPool(object):
             # removed/disabled.
             "proxySlot": slot_id,
         })
-        self.add(account)
+        reserved_slot = ""
+        if slot_id:
+            max_accounts = self._slot_max_accounts(slot_id)
+            if max_accounts > 0:
+                with self._lock:
+                    used = self._slot_used_locked(
+                        slot_id, exclude_uid=uid,
+                        extra_bound=extra_bound, ignore_login_state=state,
+                    )
+                    if used >= max_accounts:
+                        self.logins.pop(state, None)
+                        expected_relogin = str(info.get("relogin_uid") or "").strip()
+                        if expected_relogin and uid != expected_relogin:
+                            msg = (
+                                "proxy slot %s is full (%d/%d): relogin expected account %s, scanned %s"
+                                % (slot_id, used, max_accounts, expected_relogin[:8], uid[:8])
+                            )
+                        else:
+                            msg = "proxy slot %s is full (%d/%d)" % (slot_id, used, max_accounts)
+                        return {"status": "error", "code": "proxy_slot_full", "message": msg}
+                    en_res = getattr(self, "_enable_slot_reserved", None)
+                    if en_res is None:
+                        en_res = {}
+                        self._enable_slot_reserved = en_res
+                    reserved_slot = slot_id
+                    en_res[reserved_slot] = en_res.get(reserved_slot, 0) + 1
+        try:
+            self.add(account)
+        finally:
+            if reserved_slot:
+                with self._lock:
+                    en_res = getattr(self, "_enable_slot_reserved", None)
+                    if isinstance(en_res, dict):
+                        left = en_res.get(reserved_slot, 0) - 1
+                        if left > 0:
+                            en_res[reserved_slot] = left
+                        else:
+                            en_res.pop(reserved_slot, None)
         if realm == "cn":
             try: account.checkin(trigger="account_add")
             except Exception: pass

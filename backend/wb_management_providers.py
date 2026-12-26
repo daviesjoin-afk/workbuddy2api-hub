@@ -93,10 +93,56 @@ def get_codearts_accounts(app, handler):
     })
 
 
+def _other_pool_slot_counts(app, exclude_pool=""):
+    counts = {}
+    if exclude_pool != "workbuddy" and getattr(app, "POOL", None) is not None:
+        try:
+            pool = app.POOL
+            slot_ids = set()
+            with pool._lock:
+                for a in pool.accounts:
+                    if a.proxy_slot:
+                        slot_ids.add(str(a.proxy_slot).strip())
+                if isinstance(getattr(pool, "logins", None), dict):
+                    for info in pool.logins.values():
+                        if isinstance(info, dict) and info.get("proxy_slot"):
+                            slot_ids.add(str(info["proxy_slot"]).strip())
+                for sid in slot_ids:
+                    if not sid:
+                        continue
+                    if hasattr(pool, "_slot_used_locked"):
+                        c = pool._slot_used_locked(sid)
+                    else:
+                        c = sum(1 for a in pool.accounts if a.proxy_slot == sid and a.enabled)
+                    if c > 0:
+                        counts[sid] = counts.get(sid, 0) + c
+        except Exception:
+            pass
+    if exclude_pool != "codearts":
+        try:
+            for a in wb_codearts.pool_for(app.ACCOUNTS_DIR).accounts:
+                sid = str(a.proxy_slot or "").strip()
+                if sid and not a.disabled:
+                    counts[sid] = counts.get(sid, 0) + 1
+        except Exception:
+            pass
+    if exclude_pool != "raccoon":
+        try:
+            for a in wb_raccoon.pool_for(app.ACCOUNTS_DIR, trigger_auto=False).accounts:
+                sid = str(a.proxy_slot or "").strip()
+                if sid and not a.disabled:
+                    counts[sid] = counts.get(sid, 0) + 1
+        except Exception:
+            pass
+    return counts
+
+
 def codearts_admin_error(handler, exc):
     # CodeArtsNotFound is also raised by OAuth session lookup and by a 404 from
     # the Huawei token endpoint. It is not evidence that the local delete API
     # is missing; preserve the real reason instead of the old misleading 409.
+    if isinstance(exc, wb_codearts.CodeArtsSlotFullError):
+        return handler._error(409, str(exc), "proxy_slot_full")
     if isinstance(exc, wb_codearts.CodeArtsNotFound):
         return handler._error(404, str(exc), "invalid_request_error")
     if isinstance(exc, wb_codearts.CodeArtsBadRequest):
@@ -165,8 +211,10 @@ def codearts(app, handler, path, payload):
             # 明细积分：套餐有效期 + 积分构成 + 活动积分到期（只读）。
             return handler._json(200, wb_codearts.credit_detail(cfg, uid))
         if path == "/codearts/accounts/proxy":
-            result = wb_codearts.set_proxy_slot(
-                cfg, uid, payload.get("slot_id"))
+            slot_id = str(payload.get("slot_id") or "").strip()
+            extra = _other_pool_slot_counts(app, "codearts").get(slot_id, 0) if slot_id else 0
+            result = (wb_codearts.set_proxy_slot(cfg, uid, payload.get("slot_id"), extra_bound=extra)
+                      if extra > 0 else wb_codearts.set_proxy_slot(cfg, uid, payload.get("slot_id")))
         elif path == "/codearts/accounts/note":
             result = wb_codearts.set_note(cfg, uid, payload.get("note"))
         elif path == "/codearts/accounts/tasks":
@@ -175,7 +223,11 @@ def codearts(app, handler, path, payload):
         elif path == "/codearts/accounts/test":
             result = wb_codearts.test_account(cfg, uid)
         elif path == "/codearts/accounts/enable":
-            result = wb_codearts.enable(cfg, uid)
+            acct = wb_codearts.pool_for(app.ACCOUNTS_DIR).get(uid)
+            slot_id = str(acct.proxy_slot or "").strip() if acct is not None else ""
+            extra = _other_pool_slot_counts(app, "codearts").get(slot_id, 0) if slot_id else 0
+            result = (wb_codearts.enable(cfg, uid, extra_bound=extra)
+                      if extra > 0 else wb_codearts.enable(cfg, uid))
         elif path == "/codearts/accounts/disable":
             result = wb_codearts.disable(cfg, uid, payload.get("reason") or "")
         elif path == "/codearts/accounts/delete":
@@ -266,6 +318,8 @@ def get_raccoon_accounts_export(app, handler, query):
 
 
 def raccoon_admin_error(handler, exc):
+    if isinstance(exc, wb_raccoon.RaccoonSlotFullError):
+        return handler._error(409, str(exc), "proxy_slot_full")
     if isinstance(exc, wb_raccoon.RaccoonNotFound):
         return handler._error(404, str(exc), "invalid_request_error")
     if isinstance(exc, wb_raccoon.RaccoonBadRequest):
@@ -343,11 +397,16 @@ def raccoon(app, handler, path, payload):
                 "ok": True,
                 "jobs": [claim_api.start(cfg, target) for target in targets]})
         if path == "/raccoon/accounts/set-all":
-            return handler._json(200, wb_raccoon.set_all(
-                cfg, bool(payload.get("enabled", True)),
-                uids=uids,
-                group=(str(payload.get("group") or "").strip() or None),
-                reason=str(payload.get("reason") or "")))
+            enabling = bool(payload.get("enabled", True))
+            extra_counts = _other_pool_slot_counts(app, "raccoon") if enabling else None
+            kwargs = {
+                "uids": uids,
+                "group": (str(payload.get("group") or "").strip() or None),
+                "reason": str(payload.get("reason") or ""),
+            }
+            if extra_counts:
+                kwargs["extra_counts"] = extra_counts
+            return handler._json(200, wb_raccoon.set_all(cfg, enabling, **kwargs))
         if path == "/raccoon/accounts/delete-batch":
             if not uids:
                 return handler._error(400, "uids required", "invalid_request_error")
@@ -355,7 +414,12 @@ def raccoon(app, handler, path, payload):
         if path == "/raccoon/accounts/test-all":
             return handler._json(200, wb_raccoon.test_many(cfg, uids=uids))
         if path == "/raccoon/accounts/auto-assign-slots":
-            return handler._json(200, wb_raccoon.auto_assign_slots(cfg, uids=uids))
+            extra_counts = _other_pool_slot_counts(app, "raccoon")
+            return handler._json(
+                200,
+                wb_raccoon.auto_assign_slots(cfg, uids=uids, extra_counts=extra_counts)
+                if extra_counts else wb_raccoon.auto_assign_slots(cfg, uids=uids),
+            )
         if not uid:
             return handler._error(400, "uid required", "invalid_request_error")
         if path == "/raccoon/accounts/credits":
@@ -363,8 +427,13 @@ def raccoon(app, handler, path, payload):
         if path == "/raccoon/accounts/bind-device":
             return handler._json(200, wb_raccoon.bind_device(cfg, uid))
         if path == "/raccoon/accounts/proxy":
-            return handler._json(200, wb_raccoon.set_proxy_slot(
-                cfg, uid, payload.get("slot_id")))
+            slot_id = str(payload.get("slot_id") or "").strip()
+            extra = _other_pool_slot_counts(app, "raccoon").get(slot_id, 0) if slot_id else 0
+            return handler._json(
+                200,
+                wb_raccoon.set_proxy_slot(cfg, uid, payload.get("slot_id"), extra_bound=extra)
+                if extra > 0 else wb_raccoon.set_proxy_slot(cfg, uid, payload.get("slot_id")),
+            )
         if path == "/raccoon/accounts/note":
             return handler._json(200, wb_raccoon.set_note(
                 cfg, uid, payload.get("note")))
@@ -386,7 +455,14 @@ def raccoon(app, handler, path, payload):
         if path == "/raccoon/accounts/test":
             return handler._json(200, wb_raccoon.test_account(cfg, uid))
         if path == "/raccoon/accounts/enable":
-            return handler._json(200, wb_raccoon.enable(cfg, uid))
+            acct = wb_raccoon.pool_for(app.ACCOUNTS_DIR, trigger_auto=False).get(uid)
+            slot_id = str(acct.proxy_slot or "").strip() if acct is not None else ""
+            extra = _other_pool_slot_counts(app, "raccoon").get(slot_id, 0) if slot_id else 0
+            return handler._json(
+                200,
+                wb_raccoon.enable(cfg, uid, extra_bound=extra)
+                if extra > 0 else wb_raccoon.enable(cfg, uid),
+            )
         if path == "/raccoon/accounts/disable":
             return handler._json(200, wb_raccoon.disable(
                 cfg, uid, payload.get("reason") or ""))

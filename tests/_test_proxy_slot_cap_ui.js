@@ -25,28 +25,42 @@ let mockAccounts = [
   {uid: 'u4', nickname: 'A4', enabled: true, proxySlot: '', realm: 'cn'},
 ];
 const assignedCalls = [];
+const fetchLog = [];
+const postedLog = [];
+let rejectSlotSetOnce = null;
 const toasts = [];
 
 dom.installDom({
   fetch: (url, init) => {
     const target = String(url);
+    fetchLog.push(target);
     const body = init && init.body ? JSON.parse(init.body) : null;
+    if(init && init.method === 'POST') postedLog.push({url: target, body});
     let payload = {ok: true};
+    let status = 200;
     if(target === '/proxy/slots'){
       payload = {slots: mockSlots};
     } else if(target.indexOf('/accounts?realm=') === 0){
       payload = {accounts: mockAccounts};
+    } else if(target === '/accounts/login/start'){
+      payload = {state: 'st-re-1', authUrl: 'https://example/re', realm: body.realm, platform: 'CLI', proxySlot: body.proxySlot || '', proxy: '172.19.0.1:18080', reloginUid: body.reloginUid || ''};
     } else if(target === '/accounts/set'){
       assignedCalls.push(body);
-      const acct = mockAccounts.find(a => a.uid === body.uid);
-      if(acct) acct.proxySlot = body.proxySlot;
-      const slot = mockSlots.find(s => s.id === body.proxySlot);
-      if(slot) slot.bound = (slot.bound || 0) + 1;
-      payload = {account: acct};
+      if(rejectSlotSetOnce && body.proxySlot === rejectSlotSetOnce){
+        rejectSlotSetOnce = null;
+        status = 409;
+        payload = {error: {message: 'proxy slot s2 is full (1/1)', type: 'proxy_slot_full'}};
+      } else {
+        const acct = mockAccounts.find(a => a.uid === body.uid);
+        if(acct) acct.proxySlot = body.proxySlot;
+        const slot = mockSlots.find(s => s.id === body.proxySlot);
+        if(slot) slot.bound = (slot.bound || 0) + 1;
+        payload = {account: acct};
+      }
     }
     return Promise.resolve({
-      status: 200,
-      ok: true,
+      status: status,
+      ok: status >= 200 && status < 300,
       json: () => Promise.resolve(payload),
       text: () => Promise.resolve(JSON.stringify(payload)),
     });
@@ -62,6 +76,7 @@ const api = new Function(script + `
   return {
     setSlots: s => { PROXY_SLOTS = s; },
     getSlots: () => PROXY_SLOTS,
+    setAccounts: a => { window.ACCOUNTS = a; },
     renderProxySlots,
     addProxySlotRow,
     slotPayload,
@@ -69,7 +84,10 @@ const api = new Function(script + `
     maskProxyUrl,
     slotSelectHtml,
     loadLoginProxyOptions,
+    openLoginModal,
+    closeLogin,
     autoAssignSlots,
+    stopLoginTimer: () => { if(loginTimer){ clearInterval(loginTimer); loginTimer = null; } },
     translate: s => window.WB_I18N.translate(s),
     translateHant: s => window.WB_I18N.translateHant(s),
   };
@@ -128,20 +146,48 @@ global.__toasts = toasts;
   assert.ok(/value="s1"[^>]*disabled/.test(loginOpts), 'full s1 must be disabled in login modal');
   assert.strictEqual(loginSel.value, '', 'full kept slot must fall back to direct');
 
-  // 4. autoAssignSlots respects max_accounts=1: assigns ONLY 1 account (to s2), leaves 2 unbound.
+  // 3b. Exclusive-slot owner re-login enables & pre-selects s1 and posts reloginUid.
+  window.VIEW_REALM = 'cn';
+  api.setAccounts(mockAccounts);
+  postedLog.length = 0;
+  await api.openLoginModal('cn', 'u1');
+  await new Promise(resolve => process.nextTick(resolve));
+  const reloginOpts = loginSel.innerHTML;
+  assert.ok(!/value="s1"[^>]*disabled/.test(reloginOpts), 'owner relogin must NOT disable s1: ' + reloginOpts);
+  assert.ok(reloginOpts.includes('（当前账号重登）'), 'owner relogin label expected');
+  assert.strictEqual(loginSel.value, 's1', 'owner relogin must pre-select s1');
+  const startCall = postedLog.find(p => p.url === '/accounts/login/start');
+  assert.ok(startCall && startCall.body.reloginUid === 'u1', JSON.stringify(startCall));
+  assert.strictEqual(startCall.body.proxySlot, 's1');
+  api.stopLoginTimer();
+  api.closeLogin();
+
+  // 4. autoAssignSlots refreshes /proxy/slots, respects max_accounts=1, and pivots on 409.
+  mockSlots = [
+    {id: 's1', name: '家宽1', label: '家宽1', url: SLOT_URL_CRED, enabled: true, max_accounts: 1, bound: 1, full: true},
+    {id: 's2', name: '家宽2', label: '家宽2', url: 'http://172.19.0.1:18081', enabled: true, max_accounts: 1, bound: 0, full: false},
+    {id: 's3', name: '家宽3', label: '家宽3', url: 'http://172.19.0.1:18082', enabled: true, max_accounts: 1, bound: 0, full: false},
+  ];
+  // Set stale local PROXY_SLOTS to prove autoAssignSlots refreshes /proxy/slots first.
+  api.setSlots([{id: 'stale', name: '旧', url: 'http://127.0.0.1:1', enabled: true, max_accounts: 0, bound: 0}]);
+  fetchLog.length = 0;
   assignedCalls.length = 0;
   toasts.length = 0;
+  rejectSlotSetOnce = 's2';
   await api.autoAssignSlots(null);
-  assert.strictEqual(assignedCalls.length, 1, 'only 1 free seat exists across s1(1/1) and s2(0/1)');
-  assert.strictEqual(assignedCalls[0].uid, 'u2');
+  assert.ok(fetchLog.includes('/proxy/slots'), 'autoAssignSlots must refresh /proxy/slots');
+  assert.strictEqual(assignedCalls.length, 2, 'should try s2 (409) then pivot to s3');
   assert.strictEqual(assignedCalls[0].proxySlot, 's2');
+  assert.strictEqual(assignedCalls[1].uid, 'u2');
+  assert.strictEqual(assignedCalls[1].proxySlot, 's3');
   assert.ok(toasts.some(([m, k]) => k === 'warn' && m.includes('另有 2 个账号')), JSON.stringify(toasts));
 
   // Second run when ALL slots are full -> 0 calls + warning toast.
-  api.setSlots([
+  mockSlots = [
     {id: 's1', name: '家宽1', url: SLOT_URL_CRED, enabled: true, max_accounts: 1, bound: 1},
     {id: 's2', name: '家宽2', url: 'http://172.19.0.1:18081', enabled: true, max_accounts: 1, bound: 1},
-  ]);
+    {id: 's3', name: '家宽3', url: 'http://172.19.0.1:18082', enabled: true, max_accounts: 1, bound: 1},
+  ];
   assignedCalls.length = 0;
   toasts.length = 0;
   await api.autoAssignSlots(null);
@@ -179,6 +225,7 @@ global.__toasts = toasts;
     '「绑定上限」填 0 或留空表示不限；填 1 即单槽独占（配合静态/独享出口可实现一号一 IP）。',
     '代理池粘滞模板：在用户名中写入 {uid}（如 http://user-session-{uid}:pass@host:port），每个账号自动派生独立粘滞会话。',
     '没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）',
+    '（当前账号重登）',
   ];
   for(const text of newStrings){
     const en = api.translate(text);

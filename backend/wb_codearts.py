@@ -246,6 +246,10 @@ class CodeArtsBadRequest(CodeArtsError):
     pass
 
 
+class CodeArtsSlotFullError(CodeArtsBadRequest):
+    """Raised when binding or enabling a CodeArts account exceeds slot max_accounts."""
+
+
 class CodeArtsNotFound(CodeArtsError):
     pass
 
@@ -4096,8 +4100,39 @@ def configured_config(config):
     return bool(config and config.get("enabled"))
 
 
-def enable(config, uid):
-    if not pool_for(config["accounts_dir"]).enable(uid):
+def _check_slot_cap(pool, slot_id, exclude_uid="", extra_bound=0):
+    slot_id = str(slot_id or "").strip()
+    if not slot_id:
+        return
+    slot = wb_settings.find_proxy_slot(pool.accounts_dir, slot_id)
+    if not slot:
+        return
+    try:
+        max_accounts = max(0, int(slot.get("max_accounts") or 0))
+    except (TypeError, ValueError):
+        max_accounts = 0
+    if max_accounts <= 0:
+        return
+    with pool._lock:
+        bound = sum(
+            1 for a in pool.accounts
+            if a.proxy_slot == slot_id and not a.disabled and a.uid != exclude_uid
+        ) + max(0, int(extra_bound or 0))
+    if bound >= max_accounts:
+        raise CodeArtsSlotFullError(
+            "proxy slot %s is full (%d/%d enabled accounts)"
+            % (slot_id, bound, max_accounts)
+        )
+
+
+def enable(config, uid, extra_bound=0):
+    pool = pool_for(config["accounts_dir"])
+    acct = pool.get(uid)
+    if acct is None:
+        raise CodeArtsNotFound("account not found")
+    if acct.disabled and acct.proxy_slot:
+        _check_slot_cap(pool, acct.proxy_slot, exclude_uid=acct.uid, extra_bound=extra_bound)
+    if not pool.enable(uid):
         raise CodeArtsNotFound("account not found")
     invalidate_overview()
     return {"ok": True, "message": "已启用 %s" % uid}
@@ -4274,13 +4309,15 @@ def apply_proxy_slots(accounts_dir, slots=None):
     pool_for(accounts_dir).apply_proxy_slots(slots)
 
 
-def set_proxy_slot(config, uid, slot_id):
+def set_proxy_slot(config, uid, slot_id, extra_bound=0):
     """Bind one CodeArts account to a proxy slot (empty string = direct)."""
     pool = pool_for(config["accounts_dir"])
     acct = pool.get(uid)
     if acct is None:
         raise CodeArtsNotFound("account not found")
     slot_id = str(slot_id or "").strip()
+    if slot_id and slot_id != acct.proxy_slot and not acct.disabled:
+        _check_slot_cap(pool, slot_id, exclude_uid=acct.uid, extra_bound=extra_bound)
     acct.proxy_slot = slot_id
     acct.auth["proxySlot"] = slot_id
     acct.auth = save_auth(pool.accounts_dir, acct.auth)

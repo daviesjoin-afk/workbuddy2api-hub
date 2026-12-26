@@ -1,6 +1,8 @@
 """Unit and high-concurrency stress tests for proxy slot max_accounts caps and CN exit-probe fallback."""
 
+import base64
 import concurrent.futures
+import json
 import os
 import sys
 import tempfile
@@ -8,6 +10,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import uuid
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -18,6 +21,13 @@ import wb_management_accounts
 import wb_management_pool
 import wb_proxy
 import wb_settings
+
+
+def _fake_jwt(sub, iss="https://copilot.tencent.com", exp=4102444800):
+    def _b64(obj):
+        raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return "%s.%s.sig" % (_b64({"alg": "HS256"}), _b64({"sub": sub, "iss": iss, "exp": exp}))
 
 
 def _make_account(uid, enabled=True, proxy_slot="", group=""):
@@ -566,6 +576,175 @@ class ProxyStickySessionTemplateTest(unittest.TestCase):
         self.assertEqual(len(seen_login_proxies), n)
         self.assertTrue(all("{uid}" not in u for u in seen_login_proxies))
         self.assertEqual(len(set(seen_login_proxies)), n)
+
+    def test_direct_proxy_legacy_template_expansion_and_go_bind_parity(self):
+        tpl = "http://resi-session-{uid}:pw99@gate.resi.example:9000"
+        acct = _make_account("legacy-u1", enabled=True, proxy_slot="")
+        acct.proxy_legacy = tpl
+        acct.proxy = wb_settings.resolve_proxy_url(tpl, uid=acct.uid)
+        self.assertNotIn("{uid}", acct.proxy)
+        self.assertIn(wb_settings.sticky_session_token("legacy-u1"), acct.proxy)
+
+        pool = wb_accounts.AccountPool(self.tmp.name)
+        pool.add(wb_accounts.Account({
+            "uid": "legacy-u2", "realm": "cn", "accessToken": _fake_jwt("legacy-u2"),
+            "enabled": True, "proxy": tpl,
+        }))
+        pool.apply_proxy_slots()
+        u2 = pool.get("legacy-u2")
+        self.assertIn(wb_settings.sticky_session_token("legacy-u2"), u2.proxy)
+        self.assertEqual(u2.proxy_legacy, tpl)
+
+        go_path = os.path.join(ROOT, "gateway", "cmd", "wb-gateway", "autonomy_files.go")
+        with open(go_path, encoding="utf-8") as fh:
+            go_src = fh.read()
+        self.assertIn("diskResolveProxyTemplate(strings.TrimSpace(d.Proxy), id.uid)", go_src)
+
+    def test_probe_proxy_exit_blackhole_timeout_still_falls_back(self):
+        seen_urls = []
+        seen_timeouts = []
+
+        class _Opener(object):
+            def open(self, req, timeout=12):
+                url = req.full_url
+                seen_urls.append(url)
+                seen_timeouts.append(timeout)
+                if "ipify.org" in url:
+                    raise TimeoutError("blackhole timeout")
+                if "myip.ipip.net" in url:
+                    return _FakeHttpResp("当前 IP：122.224.170.76 来自于：中国 浙江 杭州 电信")
+                return _FakeHttpResp("1.1.1.1")
+
+        with mock.patch.object(wb_accounts, "opener_for_proxy", return_value=_Opener()):
+            ip, err = wb_management_pool.probe_proxy_exit("http://127.0.0.1:18080", timeout=9)
+        self.assertEqual(ip, "122.224.170.76")
+        self.assertEqual(err, "")
+        self.assertEqual(len(seen_urls), 2)
+        # First endpoint timeout must be capped well below full 9s budget.
+        self.assertLessEqual(seen_timeouts[0], 3.5)
+
+    def test_pending_login_blocks_bind_and_relogin_uid_exclusive_slot(self):
+        tpl = "http://resi-session-{uid}:pw99@gate.resi.example:9000"
+        wb_settings.set_proxy_slots(self.tmp.name, [
+            {"id": "cap-1", "name": "独享1", "url": tpl, "enabled": True, "max_accounts": 1},
+        ])
+        pool = wb_accounts.AccountPool(self.tmp.name)
+
+        def fake_start(realm, platform, slot_id, proxy_url, auto_slot):
+            state = "st-" + uuid.uuid4().hex[:8]
+            pool.logins[state] = {
+                "created": time.time(), "platform": platform, "realm": realm,
+                "proxy_slot": slot_id, "proxy": proxy_url, "auto_slot": auto_slot,
+            }
+            return {"state": state, "authUrl": "https://example/" + state, "realm": realm,
+                    "platform": platform, "proxySlot": slot_id, "proxy": proxy_url}
+
+        pool._start_login = fake_start
+
+        # 1. Pending login reserves cap-1 (0 enabled + 1 pending = 1/1), blocking set_proxy_slot.
+        pending = pool.start_login(realm="cn", proxy_slot="cap-1")
+        pool.add(_make_account("other-u", enabled=True, proxy_slot=""))
+        with self.assertRaises(wb_accounts.ProxySlotFullError):
+            pool.set_proxy_slot("other-u", "cap-1")
+        pool.cancel_login(pending["state"])
+
+        # 2. Now bind owner u1 to cap-1 (1/1 enabled).
+        pool.add(_make_account("u1", enabled=True, proxy_slot="cap-1"))
+        # Plain login without relogin_uid MUST be rejected on full 1/1.
+        with self.assertRaises(wb_accounts.LoginProxySlotError):
+            pool.start_login(realm="cn", proxy_slot="cap-1")
+
+        # Disabled account u3 cannot hijack u1's slot via relogin_uid="u3".
+        pool.add(_make_account("u3", enabled=False, proxy_slot=""))
+        with self.assertRaises(wb_accounts.LoginProxySlotError):
+            pool.start_login(realm="cn", proxy_slot="cap-1", relogin_uid="u3")
+
+        # 3. Owner relogin_uid="u1" succeeds and uses u1's exact sticky session token!
+        rel = pool.start_login(realm="cn", proxy_slot="cap-1", relogin_uid="u1")
+        self.assertEqual(rel.get("reloginUid"), "u1")
+        self.assertIn(wb_settings.sticky_session_token("u1"), rel["proxy"])
+
+        # Second concurrent relogin for u1 MUST be rejected.
+        with self.assertRaises(wb_accounts.LoginProxySlotError):
+            pool.start_login(realm="cn", proxy_slot="cap-1", relogin_uid="u1")
+
+        # 4. If user scans WRONG account (u2) during u1's relogin, poll_login rejects overbook!
+        def _poll_as(state, scanned_uid):
+            tok = _fake_jwt(scanned_uid)
+            token_resp = {"code": 0, "data": {
+                "accessToken": tok, "refreshToken": "rt-" + scanned_uid,
+                "domain": "copilot.tencent.com",
+            }}
+            with mock.patch.object(wb_accounts, "http_json", return_value=token_resp), \
+                 mock.patch.object(wb_accounts, "urlopen", return_value=_FakeHttpResp('{"code":0,"data":{"nickname":"N"}}')), \
+                 mock.patch.object(wb_accounts.Account, "checkin"):
+                return pool.poll_login(state)
+
+        wrong = _poll_as(rel["state"], "u2")
+        self.assertEqual(wrong["status"], "error")
+        self.assertEqual(wrong.get("code"), "proxy_slot_full")
+        self.assertIsNone(pool.get("u2"))
+
+        # 5. Scanning the RIGHT owner u1 succeeds cleanly at 1/1.
+        rel_ok = pool.start_login(realm="cn", proxy_slot="cap-1", relogin_uid="u1")
+        ok = _poll_as(rel_ok["state"], "u1")
+        self.assertEqual(ok["status"], "ok")
+        self.assertEqual(sum(1 for a in pool.accounts if a.proxy_slot == "cap-1" and a.enabled), 1)
+
+    def test_cross_pool_caps_and_view_counts_raccoon(self):
+        import wb_codearts
+        import wb_raccoon
+        import wb_management_providers
+
+        wb_settings.set_proxy_slots(self.tmp.name, [
+            {"id": "cap-1", "name": "独享1", "url": "http://127.0.0.1:18080", "enabled": True, "max_accounts": 1},
+        ])
+        wb_pool = wb_accounts.AccountPool(self.tmp.name)
+        wb_pool.add(_make_account("wb-1", enabled=False, proxy_slot="cap-1"))
+
+        ca_acct = mock.Mock(uid="ca-1", proxy_slot="cap-1", disabled=False, auth={})
+        ca_pool = mock.Mock(accounts_dir=self.tmp.name, accounts=[ca_acct], _lock=threading.RLock())
+        ca_pool.get = lambda uid: ca_acct if uid == "ca-1" else None
+
+        rc_acct = mock.Mock(uid="rc-1", proxy_slot="", disabled=False, group="", auth={}, _lock=threading.RLock())
+        rc_pool = mock.Mock(accounts_dir=self.tmp.name, accounts=[rc_acct], _lock=threading.RLock())
+        rc_pool.get = lambda uid: rc_acct if uid == "rc-1" else None
+
+        fake_app = mock.Mock(ACCOUNTS_DIR=self.tmp.name, POOL=wb_pool)
+        with mock.patch.object(wb_codearts, "pool_for", return_value=ca_pool), \
+             mock.patch.object(wb_raccoon, "pool_for", return_value=rc_pool), \
+             mock.patch.object(wb_raccoon, "save_auth", side_effect=lambda d, a: a), \
+             mock.patch.object(wb_codearts, "save_auth", side_effect=lambda d, a: a), \
+             mock.patch.object(wb_proxy, "POOL", wb_pool), \
+             mock.patch.object(wb_proxy, "ACCOUNTS_DIR", self.tmp.name):
+            # proxy_slots_view includes CodeArts (1/1 full).
+            views = wb_management_pool.proxy_slots_view()
+            self.assertEqual(views[0]["bound"], 1)
+            self.assertTrue(views[0]["full"])
+
+            # WorkBuddy bulk enable respects CodeArts seat.
+            ext = wb_management_accounts._external_slot_bound_counts(fake_app)
+            self.assertEqual(ext, {"cap-1": 1})
+            wb_pool.set_all_enabled(True, extra_counts=ext)
+            self.assertFalse(wb_pool.get("wb-1").enabled)
+
+            # Raccoon set_proxy_slot blocked when CodeArts holds 1/1.
+            with self.assertRaises(wb_raccoon.RaccoonSlotFullError):
+                wb_raccoon.set_proxy_slot({"accounts_dir": self.tmp.name}, "rc-1", "cap-1", extra_bound=1)
+
+            # Raccoon auto_assign_slots skips full cap-1 cleanly.
+            res_auto = wb_raccoon.auto_assign_slots({"accounts_dir": self.tmp.name}, extra_counts={"cap-1": 1})
+            self.assertEqual(res_auto["assigned"], 0)
+            self.assertEqual(res_auto["skipped_full"], 1)
+
+            # Switch slot holder to Raccoon and verify proxy_slots_view counts Raccoon + blocks CodeArts.
+            ca_acct.disabled = True
+            rc_acct.proxy_slot = "cap-1"
+            views2 = wb_management_pool.proxy_slots_view()
+            self.assertEqual(views2[0]["bound"], 1)
+            self.assertEqual(wb_management_providers._other_pool_slot_counts(fake_app, "codearts").get("cap-1"), 1)
+            with self.assertRaises(wb_codearts.CodeArtsSlotFullError):
+                wb_codearts.enable({"accounts_dir": self.tmp.name}, "ca-1", extra_bound=1)
 
 
 if __name__ == "__main__":

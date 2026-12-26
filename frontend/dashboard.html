@@ -5539,7 +5539,8 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "已识别 {uid}/{session} 占位符：每个账号自动派生独立粘滞会话 IP": "Detected {uid}/{session} placeholder: each account derives its own sticky session IP",
     "「绑定上限」填 0 或留空表示不限；填 1 即单槽独占（配合静态/独享出口可实现一号一 IP）。": "Set \"Max accounts\" to 0 or leave blank for unlimited; set 1 for single-account exclusivity (1-IP-per-account with static/dedicated exits).",
     "代理池粘滞模板：在用户名中写入 {uid}（如 http://user-session-{uid}:pass@host:port），每个账号自动派生独立粘滞会话。": "Proxy pool sticky template: put {uid} in the username (e.g. http://user-session-{uid}:pass@host:port) so each account automatically derives its own sticky session.",
-    "没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）": "No free proxy slots available (all enabled slots have reached their max account limit)"
+    "没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）": "No free proxy slots available (all enabled slots have reached their max account limit)",
+    "（当前账号重登）": "(current account re-login)"
   };
   var HANT_PHRASES = {
     "水墨布局": "水墨版面",
@@ -6991,7 +6992,8 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "已识别 {uid}/{session} 占位符：每个账号自动派生独立粘滞会话 IP": "已識別 {uid}/{session} 預留位置：每個帳號自動衍生獨立黏滯工作階段 IP",
     "「绑定上限」填 0 或留空表示不限；填 1 即单槽独占（配合静态/独享出口可实现一号一 IP）。": "「繫結上限」填 0 或留空表示不限；填 1 即單槽獨占（搭配靜態/獨享出口可實現一號一 IP）。",
     "代理池粘滞模板：在用户名中写入 {uid}（如 http://user-session-{uid}:pass@host:port），每个账号自动派生独立粘滞会话。": "代理池黏滯範本：在使用者名稱中寫入 {uid}（如 http://user-session-{uid}:pass@host:port），每個帳號自動衍生獨立黏滯工作階段。",
-    "没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）": "沒有可用的空閒代理槽（所有啟用的代理槽均已達到繫結上限）"
+    "没有可用的空闲代理槽（所有启用的代理槽均已达到绑定上限）": "沒有可用的空閒代理槽（所有啟用的代理槽均已達到繫結上限）",
+    "（当前账号重登）": "（目前帳號重登）"
   };
   var HANT_TERMS = {"下拉菜单":"下拉選單","任务":"任務","会话":"會話","余额":"餘額","保存":"儲存","信息":"資訊","内存":"記憶體","凭证":"憑證","删除":"刪除","刷新":"重新整理","加载":"載入","启用":"啟用","响应":"回應","在线":"線上","复制":"複製","失败":"失敗","导入":"匯入","导出":"匯出","当前":"目前","按钮":"按鈕","搜索":"搜尋","支持":"支援","数据":"資料","文件":"檔案","日志":"日誌","权限":"權限","添加":"新增","用户":"使用者","登录":"登入","禁用":"停用","积分":"積分","端口":"埠","筛选":"篩選","粘贴":"貼上","统计":"統計","缓存":"快取","编辑":"編輯","网关":"閘道","网络":"網路","视频":"影片","计划":"計畫","设置":"設定","请求":"請求","账号":"帳號","账户":"帳戶","质量":"品質","软件":"軟體","输入框":"輸入框","运行":"執行","链接":"連結","错误":"錯誤","队列":"佇列","页面":"頁面","默认":"預設"};
   Object.keys(HANT_TERMS).forEach(function(k){ HANT_PHRASES[k] = HANT_TERMS[k]; });
@@ -16851,7 +16853,7 @@ html[data-ui="next"] #pageSettings .next-settings-group.active .next-settings-gr
 </div>
 
 <script>
-let loginState = null, loginTimer = null;
+let loginState = null, loginTimer = null, loginReloginUid = "";
 
 function openLogin(){
   const m = document.getElementById("loginModal");
@@ -16863,15 +16865,17 @@ function closeLogin(){
   if(m) m.classList.remove("show");
   if(loginTimer){ clearInterval(loginTimer); loginTimer = null; }
   if(loginState){ postJSON("/accounts/login/cancel", {state: loginState}).catch(()=>{}); loginState = null; }
+  loginReloginUid = "";
 }
 
 // 登录出口代理下拉：没有启用的代理槽时整块隐藏，登录与以前一样直连。
 // 默认选「直连」；「自动」(value=auto) 由后端随机挑一个没绑定、没被其他登录占着的槽。
-async function loadLoginProxyOptions(){
+async function loadLoginProxyOptions(reloginAcct){
   const sel = document.getElementById("loginProxySlot");
   const box = document.getElementById("loginProxyBox");
   if(!sel) return;
   const keep = sel.value || "";
+  const reloginSlot = (reloginAcct && reloginAcct.proxySlot) ? String(reloginAcct.proxySlot).trim() : "";
   try{
     const r = await getJSON("/proxy/slots");
     const slots = ((r && r.slots) || []).filter(s => s.enabled !== false);
@@ -16881,20 +16885,22 @@ async function loadLoginProxyOptions(){
       const maxA = Number(s.max_accounts || 0);
       const bound = Number(s.bound || 0);
       const isFull = maxA > 0 && bound >= maxA;
+      const isReloginOwner = !!(reloginSlot && s.id === reloginSlot);
       const isTpl = s.is_template === true || isProxyTemplateUrl(s.url);
       const quotaText = maxA > 0
-        ? (" · " + bound + "/" + maxA + (isFull ? " 已满" : ""))
+        ? (" · " + bound + "/" + maxA + (isFull ? (isReloginOwner ? "（当前账号重登）" : " 已满") : ""))
         : (bound ? " · 已绑定 " + bound + " 个账号" : "");
       const label = (s.label || s.name || s.id)
         + (isTpl ? " · 粘滞模板" : "")
         + (s.ip ? " · " + s.ip : "")
         + quotaText;
-      opts.push('<option value="' + esc(s.id) + '"' + (isFull ? ' disabled' : '') + '>' + esc(label) + '</option>');
+      opts.push('<option value="' + esc(s.id) + '"' + (isFull && !isReloginOwner ? ' disabled' : '') + '>' + esc(label) + '</option>');
     }
     sel.innerHTML = opts.join("");
     const keptSlot = slots.find(x => x.id === keep);
     const keptFull = keptSlot && Number(keptSlot.max_accounts || 0) > 0 && Number(keptSlot.bound || 0) >= Number(keptSlot.max_accounts || 0);
-    if(keep === "auto" && slots.length) sel.value = "auto";
+    if(reloginSlot && slots.some(x => x.id === reloginSlot)) sel.value = reloginSlot;
+    else if(keep === "auto" && slots.length) sel.value = "auto";
     else if(keptSlot && !keptFull) sel.value = keep;
     else sel.value = "";
     if(box) box.style.display = slots.length ? "" : "none";
@@ -16903,11 +16909,15 @@ async function loadLoginProxyOptions(){
   }
 }
 
-async function openLoginModal(targetRealm){
+async function openLoginModal(targetRealm, reloginUid){
+  loginReloginUid = String(reloginUid || "").trim();
+  const reloginAcct = loginReloginUid
+    ? (window.ACCOUNTS || []).find(a => String(a.uid || "") === loginReloginUid)
+    : null;
   openLogin();
   // 先刷新下拉再发起登录：上次选的槽若已删除/停用，这里会回落到「直连」。
-  await loadLoginProxyOptions();
-  const realm = targetRealm || window.VIEW_REALM || "intl";
+  await loadLoginProxyOptions(reloginAcct);
+  const realm = targetRealm || (reloginAcct && reloginAcct.realm) || window.VIEW_REALM || "intl";
   const isCn = (realm === "cn");
   const rCn = document.getElementById("radioCn");
   const rIntl = document.getElementById("radioIntl");
@@ -16950,12 +16960,26 @@ async function triggerLoginForSelectedRealm(){
   try{
     const proxySel = document.getElementById("loginProxySlot");
     const proxySlot = proxySel ? proxySel.value : "";
-    const r = await postJSON("/accounts/login/start", {platform: "CLI", realm: realm, proxySlot: proxySlot});
+    const startPayload = {platform: "CLI", realm: realm, proxySlot: proxySlot};
+    if(loginReloginUid){
+      const reloginAcct = (window.ACCOUNTS || []).find(a => String(a.uid || "") === loginReloginUid);
+      if(!reloginAcct || reloginAcct.realm === realm){
+        startPayload.reloginUid = loginReloginUid;
+      }
+    }
+    const r = await postJSON("/accounts/login/start", startPayload);
     loginState = r.state;
     const ph = document.getElementById("loginProxyHint");
     // r.proxy 只有 host:port（后端已去掉用户名密码）。
-    if(ph) ph.textContent = r.proxy ? ("本次登录出口：" + (r.proxySlot ? r.proxySlot + " · " : "") + r.proxy)
-      : (proxySlot === "auto" ? "没有空闲的代理槽，本次登录直连" : "本次登录直连");
+    if(ph){
+      if(r.proxy){
+        ph.textContent = (r.reloginUid ? "本次重登出口：" : "本次登录出口：")
+          + (r.proxySlot ? r.proxySlot + " · " : "") + r.proxy
+          + (r.reloginUid ? "（沿用原账号绑定槽位）" : "");
+      }else{
+        ph.textContent = proxySlot === "auto" ? "没有空闲的代理槽，本次登录直连" : "本次登录直连";
+      }
+    }
     if(s1) s1.className = "step done";
     if(s2) s2.className = "step active";
     if(linkBox) linkBox.innerHTML =
@@ -17618,9 +17642,17 @@ function codeartsSlotSelectHtml(a){
   if(current && !known){
     opts.push('<option value="" selected>已删除的槽位（直连）</option>');
   }
-  opts.push.apply(opts, PROXY_SLOTS.map(s =>
-    '<option value="' + esc(s.id) + '"' + (s.id === current ? ' selected' : '') + '>'
-    + esc(s.label || s.name || s.id) + (s.enabled === false ? '（停用）' : '') + '</option>'));
+  opts.push.apply(opts, PROXY_SLOTS.map(s => {
+    const maxA = Number(s.max_accounts || 0);
+    const bound = Number(s.bound || 0);
+    const isCurrent = s.id === current;
+    const isFull = maxA > 0 && bound >= maxA;
+    let suffix = '';
+    if(s.enabled === false) suffix = '（停用）';
+    else if(maxA > 0) suffix = isFull ? ('（已满 ' + bound + '/' + maxA + '）') : ('（' + bound + '/' + maxA + '）');
+    return '<option value="' + esc(s.id) + '"' + (isCurrent ? ' selected' : '') + (isFull && !isCurrent ? ' disabled' : '') + '>'
+      + esc(s.label || s.name || s.id) + suffix + '</option>';
+  }));
   const uidAttr = esc(String(a.uid || '').replace(/[^\w.@-]/g, ''));
   return '<select class="slot-select" onchange="codeartsSetProxy(&quot;' + uidAttr + '&quot;, this.value, this)">'
     + opts.join('') + '</select>';
@@ -17631,9 +17663,12 @@ async function codeartsSetProxy(uid, slotId, el){
   try{
     await postJSON('/codearts/accounts/proxy', {uid: uid, slot_id: slotId});
     toast('出口已更新', 'ok');
+    await loadProxySlots();
     await loadCodeartsOverview(true);
   }catch(e){
     toast('出口更新失败: ' + e.message, 'bad');
+    await loadProxySlots();
+    await loadCodeartsOverview(true);
   }finally{
     if(el) el.disabled = false;
   }
@@ -18288,9 +18323,17 @@ function raccoonSlotSelectHtml(a){
   if(current && !known){
     opts.push('<option value="" selected>已删除的槽位（直连）</option>');
   }
-  opts.push.apply(opts, PROXY_SLOTS.map(s =>
-    '<option value="' + esc(s.id) + '"' + (s.id === current ? ' selected' : '') + '>'
-    + esc(s.label || s.name || s.id) + (s.enabled === false ? '（停用）' : '') + '</option>'));
+  opts.push.apply(opts, PROXY_SLOTS.map(s => {
+    const maxA = Number(s.max_accounts || 0);
+    const bound = Number(s.bound || 0);
+    const isCurrent = s.id === current;
+    const isFull = maxA > 0 && bound >= maxA;
+    let suffix = '';
+    if(s.enabled === false) suffix = '（停用）';
+    else if(maxA > 0) suffix = isFull ? ('（已满 ' + bound + '/' + maxA + '）') : ('（' + bound + '/' + maxA + '）');
+    return '<option value="' + esc(s.id) + '"' + (isCurrent ? ' selected' : '') + (isFull && !isCurrent ? ' disabled' : '') + '>'
+      + esc(s.label || s.name || s.id) + suffix + '</option>';
+  }));
   const uidAttr = esc(String(a.uid || '').replace(/[^\w.@-]/g, ''));
   return '<select class="slot-select" onchange="raccoonSetProxy(&quot;' + uidAttr + '&quot;, this.value, this)">'
     + opts.join('') + '</select>';
@@ -18301,9 +18344,12 @@ async function raccoonSetProxy(uid, slotId, el){
   try{
     await postJSON('/raccoon/accounts/proxy', {uid: uid, slot_id: slotId});
     toast('出口已更新', 'ok');
+    await loadProxySlots();
     await loadRaccoonOverview(true);
   }catch(e){
     toast('出口更新失败: ' + e.message, 'bad');
+    await loadProxySlots();
+    await loadRaccoonOverview(true);
   }finally{
     if(el) el.disabled = false;
   }
@@ -24338,7 +24384,7 @@ function accountRow(a){
     +     '<button class="sec mini" onclick="toggleAccount(&quot;' + uidAttr + '&quot;,' + (!a.enabled) + ', this)">' + (a.enabled ? '停用' : '启用') + '</button>'
     +     '<button class="sec mini" onclick="testAccount(&quot;' + uidAttr + '&quot;, this)">测试</button>'
     +     (isTokenBad
-          ? '<button class="bad mini" onclick="openLoginModal(&quot;' + realmAttr + '&quot;)" title="凭证已失效，点击重新扫码授权并自动更新该账号">重新登录</button>'
+          ? '<button class="bad mini" onclick="openLoginModal(&quot;' + realmAttr + '&quot;, &quot;' + uidAttr + '&quot;)" title="凭证已失效，点击重新扫码授权并自动更新该账号">重新登录</button>'
           : '<button class="sec mini" onclick="refreshOne(&quot;' + uidAttr + '&quot;, this)">刷新凭证</button>')
     +     '<button class="sec mini" onclick="syncProfile(&quot;' + uidAttr + '&quot;, this)" title="从 Web 控制台同步最新昵称（改名后免重登）">同步昵称</button>'
     +     '<button class="sec mini" onclick="exportOne(&quot;' + uidAttr + '&quot;)">导出</button>'
@@ -24356,7 +24402,7 @@ function accountRow(a){
     + '<div class="a2-row-actions">'
     +   '<button type="button" class="a2-switch-btn' + (a.enabled ? ' is-on' : '') + '" role="switch" aria-checked="' + (a.enabled ? 'true' : 'false') + '" onclick="toggleAccount(&quot;' + uidAttr + '&quot;,' + (!a.enabled) + ', this)" title="' + (a.enabled ? '点击停用账号' : '点击启用账号') + '" aria-label="' + (a.enabled ? '停用账号' : '启用账号') + '"></button>'
     +   (isTokenBad
-          ? '<button type="button" class="sec danger mini" onclick="openLoginModal(&quot;' + realmAttr + '&quot;)" title="凭证已失效，点击重新扫码授权">重登</button>'
+          ? '<button type="button" class="sec danger mini" onclick="openLoginModal(&quot;' + realmAttr + '&quot;, &quot;' + uidAttr + '&quot;)" title="凭证已失效，点击重新扫码授权">重登</button>'
           : '<button type="button" class="sec mini" onclick="testAccount(&quot;' + uidAttr + '&quot;, this)">测试</button>')
     +   '<button type="button" class="sec mini a2-more-btn" aria-haspopup="menu" aria-label="更多账号操作" title="编辑参数 / 刷新凭证 / 切换身份 / 导出 / 删除" onclick="a2OpenRowMenu(event, &quot;' + uidAttr + '&quot;, &quot;workbuddy&quot;)">⋯</button>'
     + '</div>'
@@ -27181,10 +27227,11 @@ function renderCreditsPackagesTable(){
 }
 
 function reloginFromCreditsModal(){
-  const acct = (window.ACCOUNTS || []).find(a => a.uid === CURRENT_CREDIT_DETAIL_UID);
+  const uid = CURRENT_CREDIT_DETAIL_UID;
+  const acct = (window.ACCOUNTS || []).find(a => a.uid === uid);
   const realm = acct ? acct.realm : (window.VIEW_REALM || "intl");
   closeCreditsDetail();
-  openLoginModal(realm);
+  openLoginModal(realm, uid);
 }
 
 function closeCreditsDetail(){
@@ -35099,7 +35146,15 @@ async function autoAssignSlots(btn){
     const unbound = (window.ACCOUNTS || [])
       .filter(a => want.has(String(a.uid || '')) && a.enabled && !a.proxySlot);
     if(!unbound.length){ toast('这批账号都已绑定代理出口', 'ok'); return; }
-    const slots = PROXY_SLOTS.filter(s => s.enabled !== false);
+    let liveSlots = PROXY_SLOTS;
+    try{
+      const freshSlots = await getJSON('/proxy/slots');
+      if(freshSlots && Array.isArray(freshSlots.slots)){
+        liveSlots = freshSlots.slots;
+        if(!SLOTS_DIRTY) PROXY_SLOTS = liveSlots;
+      }
+    }catch(_slotErr){}
+    const slots = liveSlots.filter(s => s.enabled !== false);
     if(!slots.length){ toast('没有启用的代理槽，请先在「设置 → 账号代理槽」添加并保存', 'warn'); return; }
     const remaining = slots.map(s => {
       const maxA = Number(s.max_accounts || 0);
@@ -35114,28 +35169,47 @@ async function autoAssignSlots(btn){
     let ok = 0, failed = 0, skippedFull = 0, cursor = 0;
     for(let i = 0; i < unbound.length; i++){
       const a = unbound[i];
-      let pickedIdx = -1;
-      for(let step = 0; step < slots.length; step++){
-        const idx = (cursor + step) % slots.length;
-        if(remaining[idx] > 0){
-          pickedIdx = idx;
-          cursor = (idx + 1) % slots.length;
+      if(button) button.textContent = '分配中 ' + (i + 1) + '/' + unbound.length;
+      let assigned = false;
+      let sawFull = false;
+      for(let attempt = 0; attempt < slots.length; attempt++){
+        let pickedIdx = -1;
+        for(let step = 0; step < slots.length; step++){
+          const idx = (cursor + step) % slots.length;
+          if(remaining[idx] > 0){
+            pickedIdx = idx;
+            cursor = (idx + 1) % slots.length;
+            break;
+          }
+        }
+        if(pickedIdx < 0){
+          skippedFull = unbound.length - i;
+          break;
+        }
+        const slot = slots[pickedIdx];
+        try{
+          await postJSON('/accounts/set', {uid: a.uid, proxySlot: slot.id});
+          ok++;
+          assigned = true;
+          if(isFinite(remaining[pickedIdx])) remaining[pickedIdx]--;
+          break;
+        }catch(e){
+          const msg = String((e && e.message) || e || '');
+          if(e && (e.status === 409 || /full|已满|proxy_slot_full/i.test(msg))){
+            remaining[pickedIdx] = 0;
+            sawFull = true;
+            continue;
+          }
+          failed++;
+          console.warn('auto assign proxy failed', a.uid, e);
+          assigned = true;
           break;
         }
       }
-      if(pickedIdx < 0){
+      if(!assigned && skippedFull) break;
+      if(!assigned && sawFull){
         skippedFull = unbound.length - i;
         break;
-      }
-      const slot = slots[pickedIdx];
-      if(button) button.textContent = '分配中 ' + (i + 1) + '/' + unbound.length;
-      try{
-        await postJSON('/accounts/set', {uid: a.uid, proxySlot: slot.id});
-        ok++;
-        if(isFinite(remaining[pickedIdx])) remaining[pickedIdx]--;
-      }catch(e){
-        failed++;
-        console.warn('auto assign proxy failed', a.uid, e);
       }
     }
     await loadAccounts();
@@ -43968,6 +44042,7 @@ function quickMatches(items, query){
         items.push('<button type="button" class="a2-pop-item" data-a2-act="test">测试连通性</button>');
       }
       if(!acct.apiKey){
+        items.push('<button type="button" class="a2-pop-item" data-a2-act="relogin">重新登录</button>');
         items.push('<button type="button" class="a2-pop-item" data-a2-act="refresh">刷新凭证</button>');
         items.push('<button type="button" class="a2-pop-item" data-a2-act="syncname">同步昵称</button>');
         items.push('<button type="button" class="a2-pop-item" data-a2-act="tasks">' + (acct.tasksEnabled ? '关闭自动任务' : '开启自动任务') + '</button>');
@@ -44015,6 +44090,7 @@ function quickMatches(items, query){
         else if(typeof window.raccoonAccountAction === 'function') window.raccoonAccountAction(act, targetUid);
       } else {
         if(act === 'edit') a2OpenEditAccount(targetUid);
+        else if(act === 'relogin' && typeof window.openLoginModal === 'function') window.openLoginModal(acct.realm, targetUid);
         else if(act === 'test' && typeof window.testAccount === 'function') window.testAccount(targetUid, null);
         else if(act === 'models' && typeof window.editAccountDisabledModels === 'function') window.editAccountDisabledModels(targetUid);
         else if(act === 'refresh' && typeof window.refreshOne === 'function') window.refreshOne(targetUid, anchor);
@@ -44066,7 +44142,12 @@ function quickMatches(items, query){
       slots.forEach(function(s){
         var id = String(s.id || '');
         var lbl = String(s.label || s.name || id);
-        opts.push('<option value="' + id.replace(/"/g, '&quot;') + '"' + (id === curSlot ? ' selected' : '') + '>' + lbl.replace(/</g, '&lt;') + (s.enabled === false ? '（停用）' : '') + '</option>');
+        var maxA = Number(s.max_accounts || 0);
+        var bound = Number(s.bound || 0);
+        var isCur = id === curSlot;
+        var isFull = maxA > 0 && bound >= maxA;
+        var suffix = s.enabled === false ? '（停用）' : (maxA > 0 ? (isFull ? ('（已满 ' + bound + '/' + maxA + '）') : ('（' + bound + '/' + maxA + '）')) : '');
+        opts.push('<option value="' + id.replace(/"/g, '&quot;') + '"' + (isCur ? ' selected' : '') + (isFull && !isCur ? ' disabled' : '') + '>' + lbl.replace(/</g, '&lt;') + suffix + '</option>');
       });
       slotSel.innerHTML = opts.join('');
       slotSel.value = curSlot;
