@@ -202,10 +202,15 @@ export PYTHONPATH=backend   # PowerShell: $env:PYTHONPATH = "backend"
 python -X utf8 tests/run_all.py
 ```
 
-- 406 个套件：307 个 Python + 99 个 JS（`node` 须在 `PATH` 上）。
+- 408 个套件：308 个 Python + 100 个 JS（`node` 须在 `PATH` 上）。
 - 完整版本更新历史请参阅 [**docs/CHANGELOG.md**](https://github.com/niyouqianma/workbuddy2api-hub/blob/main/docs/CHANGELOG.md)。
 
 ---
+
+### Unreleased
+
+- **新登默认出站身份、重登保留原身份与预热后置**：`AccountPool.add()` 在已有账号重新 OAuth 授权或重新导入时默认保留其已保存的 `product` 出站身份（不再悄悄重置回 `workbuddy`）；新增按版本配置的 `default_login_products`（`cn` / `intl`，默认均为 `workbuddy`）与 `login_warmup_minutes`（默认 `0` 关闭，范围 `0..10080`）设置及登录弹窗单次覆盖项；开启预热后置后，新登录账号仍立即启用入池，但在预热窗口内调度优先级低于已登录一段时间的成熟账号（老号全忙/冷却时自动兜底、到期自动恢复同优先级，支持账号列表一键提前解除），并跳过登录后立即签到。
+- **Default login outbound identity, re-login identity preservation, and warm-up deprioritization**: `AccountPool.add()` now preserves an existing account's saved `product` on OAuth re-login or re-import instead of silently resetting it back to `workbuddy`; added opt-in per-realm `default_login_products` (`cn`/`intl`, both defaulting to `workbuddy`) and `login_warmup_minutes` (default `0` disabled, range `0..10080`) settings plus per-login overrides in `#loginModal`; during warm-up newly authorized accounts stay enabled immediately but rank behind mature accounts in Python and Go dispatch (serving as automatic fallback when mature accounts are unavailable and auto-promoting on expiry, with optional early clear from the account list), skipping the immediate post-login check-in.
 
 ### v2.8.9
 

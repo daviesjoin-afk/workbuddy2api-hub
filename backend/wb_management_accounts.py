@@ -334,6 +334,32 @@ def accounts_login_start(app, handler, payload):
     slot_id = payload.get("proxySlot")
     if slot_id is not None and not isinstance(slot_id, str):
         return handler._error(400, "proxySlot must be a string", "invalid_request_error")
+    product = payload.get("product")
+    if product is not None:
+        if not isinstance(product, str):
+            return handler._error(400, "product must be a string", "invalid_request_error")
+        product = product.strip().lower()
+        if product and product not in wb_identity.VALID_PRODUCTS:
+            return handler._error(
+                400, "product must be 'workbuddy', 'vscode', or 'cli'",
+                "invalid_request_error")
+    warmup_minutes = None
+    if "warmupMinutes" in payload or "warmup_minutes" in payload:
+        raw_wm = (payload["warmupMinutes"]
+                  if "warmupMinutes" in payload else payload["warmup_minutes"])
+        if raw_wm is not None:
+            if (isinstance(raw_wm, bool)
+                    or (isinstance(raw_wm, float) and not raw_wm.is_integer())
+                    or not isinstance(raw_wm, (int, float))):
+                return handler._error(
+                    400, "warmupMinutes must be an integer between 0 and %d" % wb_settings.LOGIN_WARMUP_MINUTES_MAX,
+                    "invalid_request_error")
+            val_wm = int(raw_wm)
+            if val_wm < 0 or val_wm > wb_settings.LOGIN_WARMUP_MINUTES_MAX:
+                return handler._error(
+                    400, "warmupMinutes must be between 0 and %d" % wb_settings.LOGIN_WARMUP_MINUTES_MAX,
+                    "invalid_request_error")
+            warmup_minutes = val_wm
     taken = set()
     if slot_id == wb_accounts.LOGIN_SLOT_AUTO:
         # "auto" must not hand out a slot a CodeArts account already uses.
@@ -343,8 +369,17 @@ def accounts_login_start(app, handler, payload):
         except Exception as exc:
             app.log("login auto proxy slot: CodeArts bindings unavailable (%s)" % exc)
     try:
-        started = app.POOL.start_login(realm=target_realm, platform=platform,
-                                   proxy_slot=slot_id, taken_slots=taken)
+        start_kwargs = {
+            "realm": target_realm,
+            "platform": platform,
+            "proxy_slot": slot_id,
+            "taken_slots": taken,
+        }
+        if product:
+            start_kwargs["product"] = product
+        if warmup_minutes is not None:
+            start_kwargs["warmup_minutes"] = warmup_minutes
+        started = app.POOL.start_login(**start_kwargs)
     except wb_accounts.LoginProxySlotError as exc:
         return handler._error(400, str(exc), "invalid_request_error")
     except wb_accounts.TLSVerifyError as exc:
@@ -738,12 +773,23 @@ def accounts_set(app, payload):
             raise AccountRequestError(404, "no such account")
         app.log("account %s pool scope set to %s"
             % (uid[:8], updated.get("poolScope")))
+    if "warmupUntil" in payload:
+        raw_wu = payload.get("warmupUntil")
+        if isinstance(raw_wu, bool) or raw_wu is None or not isinstance(raw_wu, (int, float)) or raw_wu < 0:
+            raise AccountRequestError(
+                400, "warmupUntil must be a non-negative number",
+                "invalid_request_error")
+        updated = app.POOL.set_warmup_until(uid, float(raw_wu))
+        if updated is None:
+            raise AccountRequestError(404, "no such account")
+        app.log("account %s warmupUntil set to %s"
+            % (uid[:8], int(float(raw_wu)) if float(raw_wu) > 0 else "cleared"))
     if updated is None:
         raise AccountRequestError(
             400,
             "nothing to update: pass 'enabled', 'tasksEnabled', 'proxy', "
             "'proxySlot', 'weight', 'reserveCreditsOverride', 'note', "
-            "'group', 'disabledModels' or 'poolScope'"
+            "'group', 'disabledModels', 'poolScope' or 'warmupUntil'"
         )
     return {"account": updated}
 

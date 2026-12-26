@@ -1316,7 +1316,9 @@ class Account(object):
         # 上次实际生效的那条通道，而不是每次都回到预设。
         # 凭证档没有这个栏位、或值不合法时 normalize_product() 会回退到
         # WorkBuddy 独立桌面端 (workbuddy)，升级前就已存在的帐号行为不变。
-        self.product = wb_identity.normalize_product(data.get("product"))
+        raw_product = str(data.get("product") or "").strip().lower()
+        self._product_explicit = raw_product in wb_identity.VALID_PRODUCTS
+        self.product = wb_identity.normalize_product(raw_product)
         self.enterprise_id = str(data.get("enterpriseId") or "")
         self.access_token = token
         self.refresh_token = str(data.get("refreshToken") or "")
@@ -1333,6 +1335,11 @@ class Account(object):
         if not self.enterprise_id:
             self.enterprise_id = self.jwt_enterprise_id(token)
         self.added_at = data.get("addedAt") or time.time()
+        try:
+            raw_wu = float(data.get("warmupUntil") or 0.0)
+            self.warmup_until = raw_wu if raw_wu > 0 else 0.0
+        except (TypeError, ValueError):
+            self.warmup_until = 0.0
         self.source = str(data.get("source")
                           or (SOURCE_API_KEY if self.is_api_key else "oauth"))
         self.proxy_slot = str(data.get("proxySlot") or "").strip()
@@ -1604,7 +1611,7 @@ class Account(object):
             last_auth_error_at = self.last_auth_error_at
         with self._balance_lock:
             credits_copy = copy.deepcopy(self.credits)
-        return {
+        out = {
             "uid": self.uid,
             "nickname": self.nickname,
             "domain": self.domain,
@@ -1652,6 +1659,17 @@ class Account(object):
             "lastAuthError": last_auth_error,
             "lastAuthErrorAt": last_auth_error_at,
         }
+        if self.warmup_until > 0:
+            out["warmupUntil"] = self.warmup_until
+        return out
+
+    def in_login_warmup(self, now=None):
+        """Whether this account is still inside its post-login low-priority warm-up window."""
+        wu = float(getattr(self, "warmup_until", 0.0) or 0.0)
+        if wu <= 0:
+            return False
+        ts = time.time() if now is None else float(now)
+        return wu > ts
 
     def _throttle_snapshot(self, now):
         """Return one consistent view of account and per-model cooldowns."""
@@ -1800,6 +1818,10 @@ class Account(object):
             "failWindow": int(FAIL_WINDOW),
             "lastFailFor": (round(max(0.0, now - self.last_fail_at)) if self.last_fail_at else None),
             "addedAt": self.added_at,
+            "warmupUntil": self.warmup_until if self.warmup_until > 0 else 0,
+            "warmingUp": self.in_login_warmup(now),
+            "warmupRemainingSeconds": (max(0, int(self.warmup_until - now))
+                                       if self.in_login_warmup(now) else 0),
             "file": os.path.basename(self.path) if self.path else None,
             "credits": credit_snapshot,
             "expiringSeconds": (int(expiring_seconds) if expiring_seconds is not None else None),
@@ -5492,6 +5514,11 @@ class AccountPool(object):
                     account.proxy_slot = existing.proxy_slot
                 if not account.proxy_legacy and existing.proxy_legacy:
                     account.proxy_legacy = existing.proxy_legacy
+                if not getattr(account, "_product_explicit", False):
+                    account.product = existing.product
+                if (getattr(account, "warmup_until", 0.0) <= 0
+                        and getattr(existing, "warmup_until", 0.0) > 0):
+                    account.warmup_until = existing.warmup_until
                 if not account.note and existing.note:
                     account.note = existing.note
                 if not account.group and existing.group:
@@ -5512,6 +5539,13 @@ class AccountPool(object):
                     account.last_error_detail = ""
                 idx = self.accounts.index(existing)
             else:
+                if (not getattr(account, "_product_explicit", False)
+                        and not getattr(account, "is_api_key", False)):
+                    pool_dir = getattr(self, "dir", "")
+                    if pool_dir:
+                        account.product = wb_identity.normalize_product(
+                            wb_settings.default_login_product(pool_dir, account.realm)
+                        )
                 idx = -1
             # Save to disk BEFORE mutating pool list (pool._lock not held during flock wait).
             # On failure list is untouched (no failed intermediate object ever enters pool).
@@ -5974,6 +6008,19 @@ class AccountPool(object):
                              "cleared" % (str(account.uid)[:8], mid))
         return values
 
+    def set_warmup_until(self, uid, warmup_until):
+        """Set or clear (0) an account's post-login low-priority warm-up deadline."""
+        account = self.get(uid)
+        if account is None:
+            return None
+        try:
+            val = float(warmup_until or 0.0)
+        except (TypeError, ValueError):
+            return None
+        account.warmup_until = val if val > 0 else 0.0
+        account.save(self.dir)
+        return account.public()
+
     def set_proxy_slot(self, uid, slot_id):
         account = self.get(uid)
         if account is None:
@@ -6174,19 +6221,7 @@ class AccountPool(object):
                 defer_bind.append(account.uid)
         return account
 
-    def pick(self, realm=None, exclude=None, model=None, page=None, allowed=None,
-             scope=None):
-        exclude = exclude or set()
-        with self._lock:
-            snapshot = [a for a in self.accounts if not realm or a.realm == realm]
-        if scope is not None:
-            snapshot = [a for a in snapshot if wb_pool_scope.in_scope(a, scope)]
-        if allowed is not None:
-            snapshot = [a for a in snapshot if a.uid in allowed]
-        if page is not None:
-            snapshot = self._page_slice(snapshot, page)
-        if not snapshot:
-            return None
+    def _pick_from(self, snapshot, exclude, model, page=None):
         account = self._pick_expiring_today_first(snapshot, exclude, model)
         if account is not None:
             return account
@@ -6216,6 +6251,29 @@ class AccountPool(object):
         if account is not None:
             return account
         return self._rotate_pick(snapshot, exclude, model, cursor_key=page)
+
+    def pick(self, realm=None, exclude=None, model=None, page=None, allowed=None,
+             scope=None):
+        exclude = exclude or set()
+        with self._lock:
+            snapshot = [a for a in self.accounts if not realm or a.realm == realm]
+        if scope is not None:
+            snapshot = [a for a in snapshot if wb_pool_scope.in_scope(a, scope)]
+        if allowed is not None:
+            snapshot = [a for a in snapshot if a.uid in allowed]
+        if page is not None:
+            snapshot = self._page_slice(snapshot, page)
+        if not snapshot:
+            return None
+        now_ts = time.time()
+        warming = [a for a in snapshot if a.in_login_warmup(now_ts)]
+        if not warming or len(warming) == len(snapshot):
+            return self._pick_from(snapshot, exclude, model, page=page)
+        mature = [a for a in snapshot if not a.in_login_warmup(now_ts)]
+        account = self._pick_from(mature, exclude, model, page=page)
+        if account is not None:
+            return account
+        return self._pick_from(warming, exclude, model, page=page)
 
     def _pick_expiring_today_first(self, snapshot, exclude, model):
         """Hard-drain eligible accounts with credits expiring today by (expire_ts, uid)."""
@@ -6582,15 +6640,56 @@ class AccountPool(object):
         return pick["id"], pick["url"]
 
     def start_login(self, realm="intl", platform="CLI", proxy_slot=None,
-                    taken_slots=()):
+                    taken_slots=(), product=None, warmup_minutes=None):
+        clean_product = ""
+        if product is not None:
+            if not isinstance(product, str):
+                raise ValueError("product must be a string")
+            raw_prod = product.strip().lower()
+            if raw_prod:
+                if raw_prod not in wb_identity.VALID_PRODUCTS:
+                    raise ValueError("product must be 'workbuddy', 'vscode', or 'cli'")
+                clean_product = raw_prod
+        clean_warmup = None
+        if warmup_minutes is not None:
+            if (isinstance(warmup_minutes, bool)
+                    or (isinstance(warmup_minutes, float) and not warmup_minutes.is_integer())
+                    or not isinstance(warmup_minutes, (int, float))):
+                raise ValueError(
+                    "warmup_minutes must be an integer between 0 and %d"
+                    % wb_settings.LOGIN_WARMUP_MINUTES_MAX
+                )
+            val = int(warmup_minutes)
+            if val < 0 or val > wb_settings.LOGIN_WARMUP_MINUTES_MAX:
+                raise ValueError(
+                    "warmup_minutes must be between 0 and %d"
+                    % wb_settings.LOGIN_WARMUP_MINUTES_MAX
+                )
+            clean_warmup = val
         auto_slot = str(proxy_slot or "").strip() == LOGIN_SLOT_AUTO
         slot_id, proxy_url = self._login_proxy(proxy_slot, taken_slots)
         try:
-            return self._start_login(realm, platform, slot_id, proxy_url, auto_slot)
+            started = self._start_login(realm, platform, slot_id, proxy_url, auto_slot)
         finally:
             if auto_slot and slot_id:  # explicit picks never reserved anything
                 with self._lock:
                     self._login_slot_reserved.discard(slot_id)
+        state = started.get("state") if isinstance(started, dict) else None
+        if state:
+            with self._lock:
+                entry = self.logins.get(state)
+                if isinstance(entry, dict):
+                    if clean_product:
+                        entry["product"] = clean_product
+                    if clean_warmup is not None:
+                        entry["warmup_minutes"] = clean_warmup
+        if isinstance(started, dict) and (clean_product or clean_warmup is not None):
+            started = dict(started)
+            if clean_product:
+                started["product"] = clean_product
+            if clean_warmup is not None:
+                started["warmupMinutes"] = clean_warmup
+        return started
 
     def _start_login(self, realm, platform, slot_id, proxy_url, auto_slot):
         cfg = get_realm_config(realm)
@@ -6675,7 +6774,15 @@ class AccountPool(object):
                 profile_data = profile.get("data") or {}
                 nickname = str(profile_data.get("nickname") or "")
         except Exception: pass
-        account = Account({
+        explicit_product = str(info.get("product") or "").strip().lower()
+        warmup_opt = info.get("warmup_minutes")
+        if isinstance(warmup_opt, int) and not isinstance(warmup_opt, bool):
+            warmup_minutes = max(0, min(int(warmup_opt), wb_settings.LOGIN_WARMUP_MINUTES_MAX))
+        else:
+            pool_dir = getattr(self, "dir", "")
+            warmup_minutes = (wb_settings.login_warmup_minutes(pool_dir)
+                              if pool_dir else 0)
+        acct_data = {
             "uid": uid,
             "nickname": nickname or uid[:8],
             "domain": data.get("domain") or cfg["domain"],
@@ -6690,13 +6797,22 @@ class AccountPool(object):
             # "proxy" field would keep the account on it after the slot is
             # removed/disabled.
             "proxySlot": slot_id,
-        })
+        }
+        if warmup_minutes > 0:
+            acct_data["warmupUntil"] = time.time() + warmup_minutes * 60.0
+        if explicit_product in wb_identity.VALID_PRODUCTS:
+            acct_data["product"] = explicit_product
+        account = Account(acct_data)
         self.add(account)
-        if realm == "cn":
+        if realm == "cn" and warmup_minutes <= 0 and not getattr(account, "account_banned", False):
             try: account.checkin(trigger="account_add")
             except Exception: pass
         with self._lock: self.logins.pop(state, None)
-        return {"status": "ok", "account": account.public()}
+        result = {"status": "ok", "account": account.public()}
+        if warmup_minutes > 0:
+            result["warmupMinutes"] = warmup_minutes
+            result["warmupUntil"] = account.warmup_until
+        return result
 
     def cancel_login(self, state):
         with self._lock: return self.logins.pop(state, None) is not None
@@ -7104,7 +7220,8 @@ def normalise_import_row(row, realm=None):
     except (TypeError, ValueError):
         weight = 1
     tasks_enabled = pick("tasksEnabled")
-    return {
+    raw_product = str(pick("product") or "").strip().lower()
+    out = {
         "uid": uid,
         "nickname": str(pick("nickname") or ""),
         "domain": domain_for_realm(detected, pick("domain")),
@@ -7136,6 +7253,9 @@ def normalise_import_row(row, realm=None):
         "lastError": "",
         "cooldownUntil": 0.0,
     }
+    if raw_product in ("workbuddy", "wb", "desktop", "vscode", "vsc", "ide", "cli", "codebuddy"):
+        out["product"] = wb_identity.normalize_product(raw_product)
+    return out
 
 
 #: 上游 429 / code 14017：国际版新号未完成注册地区与试用激活。

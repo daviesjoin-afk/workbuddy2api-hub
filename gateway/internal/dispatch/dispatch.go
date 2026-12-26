@@ -72,6 +72,7 @@ type Account struct {
 	Enabled       bool              `json:"enabled"`
 	Models        []string          `json:"models"`
 	Priority      int               `json:"priority"`
+	WarmupUntil   int64             `json:"warmup_until,omitempty"`
 	Expires       int64             `json:"expires"`
 	Weight        int               `json:"weight,omitempty"`
 	MaxConcurrent int               `json:"max_concurrent,omitempty"`
@@ -588,7 +589,8 @@ func (p *Pool) pick(accounts []Account, in Input, id sessionID, limit int, now t
 			best = a
 			continue
 		}
-		if a.Schedule.TodayFirst && a.Schedule.TodayUntil > now.Unix() {
+		warming := a.WarmupUntil > now.Unix()
+		if a.Schedule.TodayFirst && a.Schedule.TodayUntil > now.Unix() && !warming {
 			if bestToday == nil || a.Schedule.TodayUntil < bestToday.Schedule.TodayUntil ||
 				(a.Schedule.TodayUntil == bestToday.Schedule.TodayUntil && a.UID < bestToday.UID) {
 				bestToday = a
@@ -601,7 +603,7 @@ func (p *Pool) pick(accounts []Account, in Input, id sessionID, limit int, now t
 				break
 			}
 		}
-		pref := preference{degraded: p.health[a.UID].degradedUntil.After(now), affinity: r, priority: a.Priority}
+		pref := preference{degraded: p.health[a.UID].degradedUntil.After(now), affinity: r, warming: warming, priority: a.Priority}
 		if best == nil || pref.better(rank) {
 			best, rank = a, pref
 			weighted = weighted[:0]

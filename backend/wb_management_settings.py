@@ -57,6 +57,8 @@ def panel_options(app):
         "pricing_enabled": wb_settings.pricing_enabled(app.ACCOUNTS_DIR),
         "auto_switch_product": wb_settings.auto_switch_product(app.ACCOUNTS_DIR),
         "auto_switch_products": wb_settings.auto_switch_products(app.ACCOUNTS_DIR),
+        "default_login_products": wb_settings.default_login_products(app.ACCOUNTS_DIR),
+        "login_warmup_minutes": wb_settings.login_warmup_minutes(app.ACCOUNTS_DIR),
         "enable_anthropic_messages": wb_settings.enable_anthropic_messages(app.ACCOUNTS_DIR),
         "tts_enabled": wb_settings.audio_enabled(app.ACCOUNTS_DIR, "tts"),
         "asr_enabled": wb_settings.audio_enabled(app.ACCOUNTS_DIR, "asr"),
@@ -691,6 +693,28 @@ def _identity_and_daily_tasks(app, handler, payload, reply):
         except ValueError as exc:
             return handler._error(400, str(exc), "invalid_request_error")
         reply["auto_switch_products"] = clean
+    if "default_login_products" in payload:
+        raw = payload.get("default_login_products")
+        if not isinstance(raw, dict):
+            return handler._error(
+                400, "default_login_products must be an object",
+                "invalid_request_error")
+        try:
+            stored = wb_settings.set_default_login_products(app.ACCOUNTS_DIR, raw)
+        except ValueError as exc:
+            return handler._error(400, str(exc), "invalid_request_error")
+        reply["default_login_products"] = stored
+    if "login_warmup_minutes" in payload:
+        raw = payload.get("login_warmup_minutes")
+        if isinstance(raw, bool):
+            return handler._error(
+                400, "login_warmup_minutes must be an integer between 0 and %d" % wb_settings.LOGIN_WARMUP_MINUTES_MAX,
+                "invalid_request_error")
+        try:
+            stored = wb_settings.set_login_warmup_minutes(app.ACCOUNTS_DIR, raw)
+        except ValueError as exc:
+            return handler._error(400, str(exc), "invalid_request_error")
+        reply["login_warmup_minutes"] = stored
     if "daily_activity" in payload:
         # Strictly a JSON boolean, like the other switches: a string "false"
         # must not be read as "on" (or the other way round).

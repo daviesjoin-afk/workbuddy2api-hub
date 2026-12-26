@@ -41,6 +41,7 @@ type diskAccountDetails struct {
 	APIKey, AuthFailed401                                   bool
 	RefreshRevoked                                          bool
 	Priority                                                int
+	WarmupUntil                                             float64 `json:"warmupUntil"`
 	Models, AllowedModels                                   []string
 	Credits                                                 json.RawMessage
 	ReserveCreditsOverride                                  *float64
@@ -197,7 +198,7 @@ func diskAccounts(dir string, settings []byte, p *deepPolicy) error {
 		if info.AuthFailed401 || !opts.permits(info, realm) {
 			continue
 		}
-		a := dispatch.Account{UID: uid, Realm: realm, Enabled: true, URL: base + "/v2/chat/completions", Proxy: proxy, Headers: h, Priority: info.Priority, Weight: max(1, min(100, doc.Weight))}
+		a := dispatch.Account{UID: uid, Realm: realm, Enabled: true, URL: base + "/v2/chat/completions", Proxy: proxy, Headers: h, Priority: info.Priority, WarmupUntil: int64(info.WarmupUntil), Weight: max(1, min(100, doc.Weight))}
 		a.Guard = opts.accountGuard(info, realm, free[realm])
 		stamp, ok := doc.bind(localSource(p, a), a, p, now)
 		if !ok {

@@ -5528,7 +5528,32 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "请求结果": "Request outcome",
     "模型目录来源": "Model catalog source",
     "跟随设置": "Follow settings",
-    "（不限制）": "(Unlimited)"
+    "（不限制）": "(Unlimited)",
+    "新登默认出站身份与预热后置": "Default login identity & warm-up deprioritization",
+    "新 OAuth 扫码入池账号按版本分配的默认出站身份（已有账号重新授权时默认保留其原出站身份，不会被重设为 WB）。": "Default outbound identity assigned to newly authorized OAuth accounts per edition (re-authorizing an existing account preserves its saved identity instead of resetting to WB).",
+    "新登录账号默认立即启用；填写「预热后置」时长后，预热期内老账号优先接单，老账号全忙/冷却时新号自动兜底，到期后自动恢复同优先级（无需手动启用）。默认 0 表示关闭。": "Newly signed-in accounts are enabled immediately. With a warm-up duration set, mature accounts are dispatched first during the warm-up window, warming accounts serve as automatic fallback when mature ones are busy or cooling, and auto-promote afterward with no manual enabling. Default 0 disables it.",
+    "国内版默认身份": "China default identity",
+    "国际版默认身份": "Global default identity",
+    "WorkBuddy 桌面端 (WB)": "WorkBuddy Desktop (WB)",
+    "VSCode 扩展 (VSC)": "VSCode Extension (VSC)",
+    "CodeBuddy CLI (CLI)": "CodeBuddy CLI (CLI)",
+    "新登预热后置": "Login warm-up",
+    "分钟（0 = 关闭）": "min (0 = off)",
+    "新登出站身份与预热后置：": "Outbound identity & warm-up mode:",
+    "默认（新号按设置 / 重登保留原身份）": "Default (settings for new / preserve on re-login)",
+    "跟随设置（新登预热后置）": "Follow settings (login warm-up)",
+    "不预热（立即同优先级）": "No warm-up (equal priority immediately)",
+    "预热 30 分钟（启用但低优先后置）": "Warm-up 30 min (enabled, lower priority)",
+    "预热 1 小时（启用但低优先后置）": "Warm-up 1 h (enabled, lower priority)",
+    "预热 6 小时（启用但低优先后置）": "Warm-up 6 h (enabled, lower priority)",
+    "预热 24 小时（启用但低优先后置）": "Warm-up 24 h (enabled, lower priority)",
+    "新登出站身份与预热后置已保存": "Default login identity & warm-up saved",
+    "预热后置时长需为 0 到 10080 的整数分钟": "Warm-up duration must be a whole number from 0 to 10080 minutes",
+    "预热后置": "Warm-up",
+    "已解除预热后置，恢复同优先级": "Warm-up cleared; restored to normal priority",
+    "(默认 WB)": "(default WB)",
+    "(预热后置)": "(warm-up)",
+    "(已自定义)": "(customized)"
   };
   var HANT_PHRASES = {
     "水墨布局": "水墨版面",
@@ -6969,7 +6994,32 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "点击设置账号分组": "點選設定帳號分組",
     "点击设置该账号禁用的模型": "點選設定此帳號停用的模型",
     "删除选中账号": "刪除選取帳號",
-    "小浣熊禁用总览": "小浣熊停用總覽"
+    "小浣熊禁用总览": "小浣熊停用總覽",
+    "新登默认出站身份与预热后置": "新登預設出站身分與預熱後置",
+    "新 OAuth 扫码入池账号按版本分配的默认出站身份（已有账号重新授权时默认保留其原出站身份，不会被重设为 WB）。": "新 OAuth 掃碼入池帳號按版本分配的預設出站身分（已有帳號重新授權時預設保留其原出站身分，不會被重設為 WB）。",
+    "新登录账号默认立即启用；填写「预热后置」时长后，预热期内老账号优先接单，老账号全忙/冷却时新号自动兜底，到期后自动恢复同优先级（无需手动启用）。默认 0 表示关闭。": "新登入帳號預設立即啟用；填寫「預熱後置」時長後，預熱期內老帳號優先接單，老帳號全忙/冷卻時新號自動備援，到期後自動恢復同優先順序（無需手動啟用）。預設 0 表示關閉。",
+    "国内版默认身份": "國內版預設身分",
+    "国际版默认身份": "國際版預設身分",
+    "WorkBuddy 桌面端 (WB)": "WorkBuddy 桌面端 (WB)",
+    "VSCode 扩展 (VSC)": "VSCode 擴充套件 (VSC)",
+    "CodeBuddy CLI (CLI)": "CodeBuddy CLI (CLI)",
+    "新登预热后置": "新登預熱後置",
+    "分钟（0 = 关闭）": "分鐘（0 = 關閉）",
+    "新登出站身份与预热后置：": "新登出站身分與預熱後置：",
+    "默认（新号按设置 / 重登保留原身份）": "預設（新號按設定 / 重登保留原身分）",
+    "跟随设置（新登预热后置）": "跟隨設定（新登預熱後置）",
+    "不预热（立即同优先级）": "不預熱（立即同優先順序）",
+    "预热 30 分钟（启用但低优先后置）": "預熱 30 分鐘（啟用但低優先後置）",
+    "预热 1 小时（启用但低优先后置）": "預熱 1 小時（啟用但低優先後置）",
+    "预热 6 小时（启用但低优先后置）": "預熱 6 小時（啟用但低優先後置）",
+    "预热 24 小时（启用但低优先后置）": "預熱 24 小時（啟用但低優先後置）",
+    "新登出站身份与预热后置已保存": "新登出站身分與預熱後置已儲存",
+    "预热后置时长需为 0 到 10080 的整数分钟": "預熱後置時長需為 0 到 10080 的整數分鐘",
+    "预热后置": "預熱後置",
+    "已解除预热后置，恢复同优先级": "已解除預熱後置，恢復同優先順序",
+    "(默认 WB)": "(預設 WB)",
+    "(预热后置)": "(預熱後置)",
+    "(已自定义)": "(已自訂)"
   };
   var HANT_TERMS = {"下拉菜单":"下拉選單","任务":"任務","会话":"會話","余额":"餘額","保存":"儲存","信息":"資訊","内存":"記憶體","凭证":"憑證","删除":"刪除","刷新":"重新整理","加载":"載入","启用":"啟用","响应":"回應","在线":"線上","复制":"複製","失败":"失敗","导入":"匯入","导出":"匯出","当前":"目前","按钮":"按鈕","搜索":"搜尋","支持":"支援","数据":"資料","文件":"檔案","日志":"日誌","权限":"權限","添加":"新增","用户":"使用者","登录":"登入","禁用":"停用","积分":"積分","端口":"埠","筛选":"篩選","粘贴":"貼上","统计":"統計","缓存":"快取","编辑":"編輯","网关":"閘道","网络":"網路","视频":"影片","计划":"計畫","设置":"設定","请求":"請求","账号":"帳號","账户":"帳戶","质量":"品質","软件":"軟體","输入框":"輸入框","运行":"執行","链接":"連結","错误":"錯誤","队列":"佇列","页面":"頁面","默认":"預設"};
   Object.keys(HANT_TERMS).forEach(function(k){ HANT_PHRASES[k] = HANT_TERMS[k]; });
@@ -15108,6 +15158,44 @@ html[data-ui="next"] #pageSettings .next-settings-group.active .next-settings-gr
         </div>
       </section>
 
+      <section data-cat="network" data-settings-group="network">
+        <div class="tw-section-head">
+          <div>
+            <h2 class="tw-section-title">新登默认出站身份与预热后置 <em id="setLoginOnboardingState"></em></h2>
+            <div class="tw-help">
+              新 OAuth 扫码入池账号按版本分配的默认出站身份（已有账号重新授权时默认保留其原出站身份，不会被重设为 WB）。
+            </div>
+            <div class="tw-help">
+              新登录账号默认立即启用；填写「预热后置」时长后，预热期内老账号优先接单，老账号全忙/冷却时新号自动兜底，到期后自动恢复同优先级（无需手动启用）。默认 0 表示关闭。
+            </div>
+          </div>
+          <div class="tw-form-actions">
+            <label class="tw-check-row tw-check-row-compact">
+              <span>国内版默认身份</span>
+              <select id="setDefaultLoginProdCn" class="tw-control">
+                <option value="workbuddy">WorkBuddy 桌面端 (WB)</option>
+                <option value="vscode">VSCode 扩展 (VSC)</option>
+                <option value="cli">CodeBuddy CLI (CLI)</option>
+              </select>
+            </label>
+            <label class="tw-check-row tw-check-row-compact">
+              <span>国际版默认身份</span>
+              <select id="setDefaultLoginProdIntl" class="tw-control">
+                <option value="workbuddy">WorkBuddy 桌面端 (WB)</option>
+                <option value="vscode">VSCode 扩展 (VSC)</option>
+                <option value="cli">CodeBuddy CLI (CLI)</option>
+              </select>
+            </label>
+            <label class="tw-check-row tw-check-row-compact">
+              <span>新登预热后置</span>
+              <input id="setLoginWarmupMinutes" type="number" min="0" max="10080" step="10" class="tw-control" style="width:92px" placeholder="0">
+              <span>分钟（0 = 关闭）</span>
+            </label>
+            <button onclick="saveLoginOnboarding(this)">保存</button>
+          </div>
+        </div>
+      </section>
+
       <section data-cat="network" data-settings-group="basic">
         <div class="tw-section-head">
           <div>
@@ -16523,6 +16611,23 @@ html[data-ui="next"] #pageSettings .next-settings-group.active .next-settings-gr
         </select>
         <div class="hint" id="loginProxyHint" style="margin-top:6px"></div>
       </div>
+      <div id="loginOnboardingBox" style="background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:16px">
+        <div style="font-size:12px;color:var(--dim);margin-bottom:8px;font-weight:600">新登出站身份与预热后置：</div>
+        <select id="loginProduct" onchange="restartLogin()" style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--fg);font-size:13px">
+          <option value="">默认（新号按设置 / 重登保留原身份）</option>
+          <option value="workbuddy">WorkBuddy 桌面端 (WB)</option>
+          <option value="vscode">VSCode 扩展 (VSC)</option>
+          <option value="cli">CodeBuddy CLI (CLI)</option>
+        </select>
+        <select id="loginWarmupMinutes" onchange="restartLogin()" style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--fg);font-size:13px;margin-top:8px">
+          <option value="">跟随设置（新登预热后置）</option>
+          <option value="0">不预热（立即同优先级）</option>
+          <option value="30">预热 30 分钟（启用但低优先后置）</option>
+          <option value="60">预热 1 小时（启用但低优先后置）</option>
+          <option value="360">预热 6 小时（启用但低优先后置）</option>
+          <option value="1440">预热 24 小时（启用但低优先后置）</option>
+        </select>
+      </div>
       <div class="step" id="step1"><div class="n">1</div><div class="t" id="step1Text">正在申请授权登录链接…</div></div>
       <div class="step" id="step2"><div class="n">2</div><div class="t">在浏览器里打开下方链接并完成登录授权</div></div>
       <div id="loginLinkBox"></div>
@@ -16872,6 +16977,10 @@ async function openLoginModal(targetRealm){
   openLogin();
   // 先刷新下拉再发起登录：上次选的槽若已删除/停用，这里会回落到「直连」。
   await loadLoginProxyOptions();
+  const prodSel = document.getElementById("loginProduct");
+  if(prodSel) prodSel.value = "";
+  const wmSel = document.getElementById("loginWarmupMinutes");
+  if(wmSel) wmSel.value = "";
   const realm = targetRealm || window.VIEW_REALM || "intl";
   const isCn = (realm === "cn");
   const rCn = document.getElementById("radioCn");
@@ -16915,7 +17024,16 @@ async function triggerLoginForSelectedRealm(){
   try{
     const proxySel = document.getElementById("loginProxySlot");
     const proxySlot = proxySel ? proxySel.value : "";
-    const r = await postJSON("/accounts/login/start", {platform: "CLI", realm: realm, proxySlot: proxySlot});
+    const prodSel = document.getElementById("loginProduct");
+    const product = prodSel && prodSel.value ? String(prodSel.value).trim() : "";
+    const wmSel = document.getElementById("loginWarmupMinutes");
+    const startPayload = {platform: "CLI", realm: realm, proxySlot: proxySlot};
+    if(product) startPayload.product = product;
+    if(wmSel && String(wmSel.value || "").trim() !== ""){
+      const wm = parseInt(String(wmSel.value).trim(), 10);
+      if(isFinite(wm) && wm >= 0) startPayload.warmupMinutes = wm;
+    }
+    const r = await postJSON("/accounts/login/start", startPayload);
     loginState = r.state;
     const ph = document.getElementById("loginProxyHint");
     // r.proxy 只有 host:port（后端已去掉用户名密码）。
@@ -16956,12 +17074,18 @@ async function pollLogin(){
     if(statusBox) statusBox.textContent = r.message || r.status;
     if(r.status === "ok"){
       if(s3) s3.className = "step done";
-      if(statusBox) statusBox.textContent = "登录成功：" + (r.account && r.account.nickname) + " 已加入账号池";
+      const wm = Number(r.warmupMinutes || 0);
+      const prodTag = r.account && r.account.product ? (" [" + r.account.product + "]") : "";
+      if(statusBox){
+        statusBox.textContent = wm > 0
+          ? ("登录成功：" + (r.account && r.account.nickname) + prodTag + " 已启用入池（低优先预热 " + wm + " 分钟，老号优先接单）")
+          : ("登录成功：" + (r.account && r.account.nickname) + prodTag + " 已加入账号池");
+      }
       if(loginTimer){ clearInterval(loginTimer); loginTimer = null; }
       loginState = null;
       await loadAccounts();
       setTimeout(closeLogin, 1200);
-      if(r.account && r.account.uid && r.account.realm === 'cn' && taskActive(r.account)){
+      if(wm <= 0 && r.account && r.account.uid && r.account.realm === 'cn' && taskActive(r.account)){
         await offerCnTasksAfterImport([r.account.uid]);
       }
     }else if(r.status === "error" || r.status === "expired" || r.status === "unknown"){
@@ -24236,6 +24360,9 @@ function accountRow(a){
             + held.toLocaleString(undefined, {maximumFractionDigits:10}) + '</span>' : '')
     // 号池标签始终显示：它是账号的归属标记，也是「移入媒体池 / 移入文本池」的
     // 结果回显。隔离关着时它只表示归属，不限制派发。
+    +     (a.warmingUp
+          ? '<span class="badge mini warn" style="cursor:pointer" title="预热后置中，点击立即解除并恢复同优先级（剩余约 ' + Math.max(1, Math.ceil((Number(a.warmupRemainingSeconds) || 0) / 60)) + ' 分钟）" onclick="clearAccountWarmup(&quot;' + uidAttr + '&quot;)">预热后置</span>'
+          : '')
     +     poolChip('acct-pool-chip', a, uidAttr)
     +     (a.group
           ? '<span class="note-chip has" title="点击编辑账号分组" onclick="editAccountGroup(&quot;' + uidAttr + '&quot;)">' + esc(a.group) + '</span>'
@@ -30164,6 +30291,7 @@ async function loadSettings(showToast, opts){
         const input = document.getElementById(pair[0]);
         if(input) input.checked = autoSwitchProducts.indexOf(pair[1]) >= 0;
       });
+      applyLoginOnboarding(data.default_login_products, data.login_warmup_minutes);
       IDENTITY_VERSION_DEFAULTS = (data.identity_version_defaults && typeof data.identity_version_defaults === 'object')
         ? data.identity_version_defaults : {};
       IDENTITY_VERSION_CURRENT = (data.identity && data.identity.versions && typeof data.identity.versions === 'object')
@@ -31373,6 +31501,72 @@ async function saveAutoSwitchProduct(btn){
     toast('保存失败: ' + e.message, 'bad');
   } finally {
     if(btn) btn.disabled = false;
+  }
+}
+
+var LOGIN_DEFAULT_PRODUCTS = {cn: 'workbuddy', intl: 'workbuddy'};
+var LOGIN_WARMUP_MINUTES_DEFAULT = 0;
+function applyLoginOnboarding(products, warmupMinutes){
+  const valid = ['workbuddy', 'vscode', 'cli'];
+  const src = (products && typeof products === 'object') ? products : {};
+  const cn = valid.indexOf(src.cn) >= 0 ? src.cn : 'workbuddy';
+  const intl = valid.indexOf(src.intl) >= 0 ? src.intl : 'workbuddy';
+  const rawWm = Number(warmupMinutes);
+  const wm = (isFinite(rawWm) && rawWm > 0) ? Math.min(10080, Math.floor(rawWm)) : 0;
+  LOGIN_DEFAULT_PRODUCTS = {cn: cn, intl: intl};
+  LOGIN_WARMUP_MINUTES_DEFAULT = wm;
+  const cnEl = document.getElementById('setDefaultLoginProdCn');
+  if(cnEl) cnEl.value = cn;
+  const intlEl = document.getElementById('setDefaultLoginProdIntl');
+  if(intlEl) intlEl.value = intl;
+  const wmEl = document.getElementById('setLoginWarmupMinutes');
+  if(wmEl) wmEl.value = String(wm);
+  const state = document.getElementById('setLoginOnboardingState');
+  if(state){
+    const isDefault = cn === 'workbuddy' && intl === 'workbuddy' && wm === 0;
+    state.textContent = isDefault ? '(默认 WB)' : (wm > 0 ? '(预热后置)' : '(已自定义)');
+    state.style.color = isDefault ? 'var(--dim)' : 'var(--accent2)';
+  }
+}
+
+async function saveLoginOnboarding(btn){
+  const cnEl = document.getElementById('setDefaultLoginProdCn');
+  const intlEl = document.getElementById('setDefaultLoginProdIntl');
+  const wmEl = document.getElementById('setLoginWarmupMinutes');
+  const cn = cnEl ? cnEl.value : 'workbuddy';
+  const intl = intlEl ? intlEl.value : 'workbuddy';
+  const rawWm = wmEl ? String(wmEl.value || '').trim() : '0';
+  const wm = rawWm === '' ? 0 : Number(rawWm);
+  if(!isFinite(wm) || !Number.isInteger(wm) || wm < 0 || wm > 10080){
+    toast('预热后置时长需为 0 到 10080 的整数分钟', 'bad');
+    return;
+  }
+  if(btn) btn.disabled = true;
+  try {
+    const res = await postJSON('/settings/save', {
+      default_login_products: {cn: cn, intl: intl},
+      login_warmup_minutes: wm,
+    });
+    applyLoginOnboarding(
+      (res && res.default_login_products) || {cn: cn, intl: intl},
+      res && res.login_warmup_minutes !== undefined
+        ? res.login_warmup_minutes : wm
+    );
+    toast('新登出站身份与预热后置已保存', 'ok');
+  } catch(e) {
+    toast('保存失败: ' + e.message, 'bad');
+  } finally {
+    if(btn) btn.disabled = false;
+  }
+}
+
+async function clearAccountWarmup(uid){
+  try {
+    await postJSON('/accounts/set', {uid: uid, warmupUntil: 0});
+    toast('已解除预热后置，恢复同优先级', 'ok');
+    await loadAccounts();
+  } catch(e) {
+    toast('操作失败: ' + e.message, 'bad');
   }
 }
 
@@ -41425,6 +41619,7 @@ if (typeof SORT_DENY_TABLES !== 'undefined' && SORT_DENY_TABLES && SORT_DENY_TAB
     setUnifiedModelsState: 1,
     setUsageModelSettingsState: 1,
     setAutoSwitchState: 1,
+    setLoginOnboardingState: 1,
     setIdentityVersionsState: 1,
     setDeviceTokenState: 1,
     setDailyChatWebState: 1,

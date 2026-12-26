@@ -3374,6 +3374,105 @@ def set_auto_switch_products(accounts_dir, products):
     return clean
 
 
+DEFAULT_LOGIN_PRODUCTS_KEY = "default_login_products"
+LOGIN_WARMUP_MINUTES_KEY = "login_warmup_minutes"
+LOGIN_WARMUP_MINUTES_MAX = 10080
+DEFAULT_LOGIN_REALMS = ("cn", "intl")
+DEFAULT_LOGIN_PRODUCT_FALLBACK = "workbuddy"
+
+
+def default_login_products(accounts_dir):
+    """Per-realm default outbound identity for newly added accounts.
+
+    Defaults to ``workbuddy`` for both ``cn`` and ``intl`` so existing
+    installations keep identical behaviour until an operator opts in.
+    """
+    raw = load(accounts_dir).get(DEFAULT_LOGIN_PRODUCTS_KEY)
+    out = {realm: DEFAULT_LOGIN_PRODUCT_FALLBACK for realm in DEFAULT_LOGIN_REALMS}
+    if isinstance(raw, dict):
+        for realm in DEFAULT_LOGIN_REALMS:
+            val = raw.get(realm)
+            if isinstance(val, str) and val in AUTO_SWITCH_PRODUCTS:
+                out[realm] = val
+    return out
+
+
+def default_login_product(accounts_dir, realm):
+    """Default outbound identity for a single realm (``cn`` / ``intl``)."""
+    key = str(realm or "").strip().lower()
+    if key not in DEFAULT_LOGIN_REALMS:
+        return DEFAULT_LOGIN_PRODUCT_FALLBACK
+    return default_login_products(accounts_dir)[key]
+
+
+def set_default_login_products(accounts_dir, products):
+    """Persist per-realm default outbound identities for new accounts.
+
+    Accepts a partial or complete ``{"cn": ..., "intl": ...}`` dict; rejects
+    unknown realms or product ids with ValueError so the API returns 400.
+    """
+    if not isinstance(products, dict):
+        raise ValueError("default_login_products must be an object")
+    patch = {}
+    for realm, val in products.items():
+        if not isinstance(realm, str) or realm not in DEFAULT_LOGIN_REALMS:
+            raise ValueError("unknown default_login_products realm: %r" % (realm,))
+        if not isinstance(val, str) or val not in AUTO_SWITCH_PRODUCTS:
+            raise ValueError("unknown default_login_products product: %r" % (val,))
+        patch[realm] = val
+    with _lock:
+        data = load(accounts_dir)
+        merged = {realm: DEFAULT_LOGIN_PRODUCT_FALLBACK for realm in DEFAULT_LOGIN_REALMS}
+        existing = data.get(DEFAULT_LOGIN_PRODUCTS_KEY)
+        if isinstance(existing, dict):
+            for realm in DEFAULT_LOGIN_REALMS:
+                cur = existing.get(realm)
+                if isinstance(cur, str) and cur in AUTO_SWITCH_PRODUCTS:
+                    merged[realm] = cur
+        merged.update(patch)
+        data[DEFAULT_LOGIN_PRODUCTS_KEY] = merged
+        save(accounts_dir, data)
+    return dict(merged)
+
+
+def login_warmup_minutes(accounts_dir):
+    """Duration (minutes) newly authorized accounts stay deprioritized behind mature accounts.
+
+    Defaults to ``0`` (disabled) so existing installations keep identical
+    behaviour until an operator opts in.
+    """
+    raw = load(accounts_dir).get(LOGIN_WARMUP_MINUTES_KEY)
+    if isinstance(raw, bool) or raw is None:
+        return 0
+    try:
+        if isinstance(raw, float) and not raw.is_integer():
+            return 0
+        val = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    if val < 0:
+        return 0
+    return min(val, LOGIN_WARMUP_MINUTES_MAX)
+
+
+def set_login_warmup_minutes(accounts_dir, minutes):
+    """Persist the login warm-up deprioritization duration in minutes (0..10080)."""
+    if isinstance(minutes, bool) or minutes is None:
+        raise ValueError("login_warmup_minutes must be an integer between 0 and %d" % LOGIN_WARMUP_MINUTES_MAX)
+    if isinstance(minutes, float) and not minutes.is_integer():
+        raise ValueError("login_warmup_minutes must be an integer between 0 and %d" % LOGIN_WARMUP_MINUTES_MAX)
+    if not isinstance(minutes, (int, float)):
+        raise ValueError("login_warmup_minutes must be an integer between 0 and %d" % LOGIN_WARMUP_MINUTES_MAX)
+    val = int(minutes)
+    if val < 0 or val > LOGIN_WARMUP_MINUTES_MAX:
+        raise ValueError("login_warmup_minutes must be between 0 and %d" % LOGIN_WARMUP_MINUTES_MAX)
+    with _lock:
+        data = load(accounts_dir)
+        data[LOGIN_WARMUP_MINUTES_KEY] = val
+        save(accounts_dir, data)
+    return val
+
+
 #: X-Private-Data is the official client's "may this conversation train the
 #: model" declaration. auto keeps the per-identity value the gateway already
 #: sends; true/false override it for every identity (issue #516).

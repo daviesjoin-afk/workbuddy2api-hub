@@ -284,7 +284,7 @@ func (c *diskMediaConfig) mediaOnly(doc diskCredential, info diskAccountDetails,
 	if !ok || !opts.permits(info, realm) {
 		return a, "", false
 	}
-	a = dispatch.Account{UID: doc.UID, Realm: realm, Enabled: true, URL: base + "/v2/chat/completions", Headers: h, Proxy: proxy, Priority: info.Priority, Weight: max(1, min(100, doc.Weight))}
+	a = dispatch.Account{UID: doc.UID, Realm: realm, Enabled: true, URL: base + "/v2/chat/completions", Headers: h, Proxy: proxy, Priority: info.Priority, WarmupUntil: int64(info.WarmupUntil), Weight: max(1, min(100, doc.Weight))}
 	return a, profile, true
 }
 
