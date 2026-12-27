@@ -191,7 +191,7 @@ export PYTHONPATH=backend   # PowerShell: $env:PYTHONPATH = "backend"
 python -X utf8 tests/run_all.py
 ```
 
-- **413 test suites**: 309 Python + 104 JS (`node` required on `PATH`).
+- **414 test suites**: 309 Python + 105 JS (`node` required on `PATH`).
 - Full release history: [**docs/CHANGELOG.md**](https://github.com/niyouqianma/workbuddy2api-hub/blob/main/docs/CHANGELOG.md).
 
 ---

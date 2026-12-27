@@ -8,7 +8,8 @@
   - 媒体特有的三个头：Accept 列表形态、X-Requested-With、企业标识。
   - 刻意不带 Origin / Referer：dsh 的取证探针就是不带这两个头拿到 200 的，
     多带只多一个被网关拒掉的变量。
-  - 国内版才发 X-Product: SaaS 与 X-Device-Token；国际版与 CLI 身份都不发。
+  - 国内版才发 X-Product: SaaS 与 X-Device-Token；国际版默认不发。
+    CLI 2.192.0 起也采集设备令牌，有 token 时 CLI 身份同样发送。
   - billing 分支一个字不改（它的头形状与媒体不同，改它就是动计费链路）。
 
 Run with: python tests/_test_media_headers.py

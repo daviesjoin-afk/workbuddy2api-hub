@@ -1225,7 +1225,6 @@ def account_device_token_status(accounts_dir, account):
     uid = str(getattr(account, "uid", "") or "").strip()
     realm = str(getattr(account, "realm", "") or "").strip()
     product = str(getattr(account, "product", "") or "workbuddy").strip()
-    is_cli = (product == wb_identity.PRODUCT_CLI)
     acct_saved_raw = str(getattr(account, "device_token", "") or "").strip()
     has_account_saved = valid_device_token(acct_saved_raw)
 
@@ -1234,11 +1233,11 @@ def account_device_token_status(accounts_dir, account):
     per_entry = pushed["accounts"].get(clean_uid) if clean_uid else None
     has_account_push = bool(per_entry and per_entry.get("token"))
 
-    allowed = (not is_cli) and device_token_allowed_for_realm(accounts_dir, realm)
+    # 2.192.0 起官方 CodeBuddy CLI 也会采集并发送 X-Device-Token；CLI 身份与
+    # workbuddy/vscode 使用同一套五层解析和区域边界（CN 默认开、Intl 默认关）。
+    allowed = device_token_allowed_for_realm(accounts_dir, realm)
     blocked_reason = ""
-    if is_cli:
-        blocked_reason = "cli_identity"
-    elif not allowed:
+    if not allowed:
         blocked_reason = "intl_disabled"
 
     now = time.time()
@@ -1250,9 +1249,7 @@ def account_device_token_status(accounts_dir, account):
     hint = ""
 
     if not allowed:
-        hint = ("CLI 身份不发送 X-Device-Token"
-                if blocked_reason == "cli_identity"
-                else "国际版默认关闭 X-Device-Token（upstream.device_token_intl=false）")
+        hint = "国际版默认关闭 X-Device-Token（upstream.device_token_intl=false）"
     else:
         try:
             cfg = wb_settings.upstream_config(accounts_dir) if accounts_dir else {}
@@ -3176,10 +3173,11 @@ class Account(object):
         X-Session-ID（那两个只用于反馈上报），所以这里也不再发——之前发的
         是每个账号恒定的派生值，反而是一处「网关特征」。
 
-        CLI 身份另按官方 CodeBuddy CLI 2.191.3 对齐：它的 chat 请求由 OpenAI
+        CLI 身份另按官方 CodeBuddy CLI 2.192.0 对齐：它的 chat 请求由 OpenAI
         Node SDK 发出，没有 Origin / Referer / X-CodeBuddy-Request /
-        Accept-Language 这些浏览器头，Accept 就是 application/json；CLI 包里
-        也没有设备 token 逻辑，所以 CLI 身份不发 X-Device-Token。
+        Accept-Language 这些浏览器头，Accept 就是 application/json；2.192.0
+        起官方 CLI 也会通过 TuringShield SDK 采集并在模型请求/续期上发送
+        X-Device-Token，因此 CLI 与 workbuddy/vscode 一样按五层解析注入。
 
         session_key / turn_request_id 只影响 CLI 身份（官方 CLI 语义：会话 id
         按会话稳定、X-Conversation-Request-ID 一轮 user send 内复用），由
@@ -3188,7 +3186,7 @@ class Account(object):
         X-Device-Token 只在**国内版**发送：国内版客户端确实带真实的 Turing
         Shield 设备 token，国际版客户端则没有这个头（三轮抓包与 5.7.6 / 5.8.4
         二进制构造器都不含它）。发给国际版账号既是伪造头，也是把多个账号串到
-        同一台设备的关联键（#448）。CLI 身份无论哪个区域都不发。
+        同一台设备的关联键（#448）。CLI 自 2.192.0 起同样遵循这个区域边界。
 
         billing 标头仍带 X-Machine-ID / X-Session-ID，但两个都必须按账号派生：
         网关是一个进程冒充几十台设备，一旦取进程级的值，全部账号就会共用同一个
@@ -3246,11 +3244,10 @@ class Account(object):
                     # 与 chat / billing 两条路口径一致：静态 Key 两个鉴权头都发。
                     headers["X-API-Key"] = self.access_token
                 # 国内版默认发送设备 token，国际版默认关闭（可通过
-                # upstream.device_token_intl=true 显式开启）；CLI 身份一律不发。
+                # upstream.device_token_intl=true 显式开启）；CLI 2.192.0+ 同样发送。
                 device_token = (
                     self._device_token()
-                    if (not self.is_cli_identity()
-                        and device_token_allowed_for_realm(accounts_dir, self.realm))
+                    if device_token_allowed_for_realm(accounts_dir, self.realm)
                     else ""
                 )
                 if device_token:
@@ -3285,11 +3282,10 @@ class Account(object):
                 headers["X-Product"] = "SaaS"
             if wb_identity.normalize_product(self.product) == wb_identity.PRODUCT_DESKTOP:
                 headers.update(wb_identity.desktop_client_headers(self.realm))
-            # 官方 CLI 全包没有设备 token 逻辑，国际版默认关闭。
+            # 官方 CLI 2.192.0+ 也会发送设备 token；国际版默认关闭。
             device_token = (
                 self._device_token()
-                if (not self.is_cli_identity()
-                    and device_token_allowed_for_realm(accounts_dir, self.realm))
+                if device_token_allowed_for_realm(accounts_dir, self.realm)
                 else ""
             )
             if device_token:
@@ -3334,11 +3330,11 @@ class Account(object):
             }
         headers.update(identity)
         # 国内版默认发送 X-Device-Token，国际版需 upstream.device_token_intl=true；
-        # VSCode 非企业号仍按官方 token || error 的失败态发占位（#431）。
+        # CLI 2.192.0+ 与 VSCode 均发送真实 token；VSCode 非企业号无 token 时
+        # 仍按旧版官方 token || error 的失败态发占位（#431）。
         device_token = (
             self._device_token()
-            if (not self.is_cli_identity()
-                and device_token_allowed_for_realm(accounts_dir, self.realm))
+            if device_token_allowed_for_realm(accounts_dir, self.realm)
             else ""
         )
         if device_token:
@@ -3448,8 +3444,7 @@ class Account(object):
                         or (os.path.dirname(self.path) if self.path else ""))
         device_token = (
             self._device_token()
-            if (not self.is_cli_identity()
-                and device_token_allowed_for_realm(accounts_dir, self.realm))
+            if device_token_allowed_for_realm(accounts_dir, self.realm)
             else ""
         )
         if device_token:

@@ -17,21 +17,21 @@
      - X-Product: SaaS
      - UA: VSCode/<宿主版本> CodeBuddy/<扩展版本>
      - 国际版端点: www.workbuddy.ai，国内版端点: www.workbuddy.cn
-     - 版本与头族取自官方扩展 4.12.44272834（Open VSX
+     - 版本与头族取自官方扩展 5.1.46889733（VS Code Marketplace
        `Tencent-Cloud.coding-copilot` 解包源码）：product.json 里
        productName=CodeBuddy、platform=VSCode、deploymentType=SaaS、
-       productVersion=4.12.44272834；UA 由
+       productVersion=5.1.46889733；UA 由
        UserAgentHttpInterceptor.buildUserAgent 拼成
        `<platform>/<platformVersion> <productName>/<productVersion>`，
        platformVersion 是宿主的 VSCode 版本（扩展从 vscode.env 取），
        hub 没有宿主，默认 1.151.1，可用 WB_VSCODE_IDE_VERSION 覆盖。
 
   3. 官方 CodeBuddy CLI (cli):
-     - X-IDE-Type / X-IDE-Name: CLI、X-IDE-Version: 2.191.9
+     - X-IDE-Type / X-IDE-Name: CLI、X-IDE-Version: 2.192.0
      - X-Product: SaaS
      - X-Agent-Intent: craft、X-Agent-Purpose: conversation、X-Agent-Type: main、
        X-Agent-Runtime: other、X-Agent-Core: agent-cli
-     - UA: CLI/2.191.9 CodeBuddy/2.191.9（官方 buildUserAgent：platform 段 +
+     - UA: CLI/2.192.0 CodeBuddy/2.192.0（官方 buildUserAgent：platform 段 +
        productName 段；adapter 先删掉 SDK 的 user-agent，CLI 也没有
        userAgentExtension，所以没有第三段）
      - OpenAI Node SDK 7.39.0 的 x-stainless-* 指纹头（见
@@ -45,7 +45,7 @@
      - 国际版端点: www.workbuddy.ai（官方 product.json 是 www.codebuddy.ai；本网关
        因解析不了 codebuddy.ai 走 workbuddy.ai，属已知 endpoint 差异），国内版
        端点: copilot.tencent.com
-     取值来源：官方 npm 包 @tencent-ai/codebuddy-code 2.191.9 解包核对
+     取值来源：官方 npm 包 @tencent-ai/codebuddy-code 2.192.0 解包核对
      （product.json 的产品常量、dist 里的 header 常量 / buildUserAgent /
      请求头组装 / 请求体处理器；openai ^7.39.0）。
 
@@ -92,8 +92,8 @@ DESKTOP_UA_CN = (
 
 #: 官方 CodeBuddy CLI 的版本号：npm 包 @tencent-ai/codebuddy-code 的 package
 #: version。product.json 没有覆盖 platformVersion / productVersion，所以
-#: buildUserAgent 的两段（CLI / CodeBuddy）都用它。2.191.9 为官方包解包核对值。
-DEFAULT_IDE_VERSION = "2.191.9"
+#: buildUserAgent 的两段（CLI / CodeBuddy）都用它。2.192.0 为官方包解包核对值。
+DEFAULT_IDE_VERSION = "2.192.0"
 #: 官方 CLI 的 UA 公式（dist 里的 buildUserAgent）：
 #:   <platform>/<platformVersion> + <applicationName|productName>/<productVersion>
 #:   + 可选 userAgentExtension
@@ -171,14 +171,14 @@ CLI_BODY_DROP_FIELDS = (
     "previous_response_id",
 ) + CLIENT_ONLY_CHAT_FIELDS
 
-# 官方 VSCode 扩展 4.12.44272834（Open VSX `Tencent-Cloud.coding-copilot`，
-# 2026-12-05）：productName=CodeBuddy、platform=VSCode、
-# deploymentType=SaaS、productVersion=4.12.44272834。
+# 官方 VSCode 扩展 5.1.46889733（VS Code Marketplace
+# `Tencent-Cloud.coding-copilot`，2026-12-24）：productName=CodeBuddy、platform=VSCode、
+# deploymentType=SaaS、productVersion=5.1.46889733。
 # UA 由 UserAgentHttpInterceptor.buildUserAgent 拼成
 # `<platform>/<platformVersion> <productName>/<productVersion>`；其中
 # platformVersion 是宿主的 VSCode 版本（扩展从 vscode.env 取），hub 没有宿主，
 # 默认 1.151.1，可用 WB_VSCODE_IDE_VERSION 覆盖。
-VSCODE_PRODUCT_VERSION = "4.12.44272834"
+VSCODE_PRODUCT_VERSION = "5.1.46889733"
 VSCODE_IDE_VERSION = "1.151.1"
 VSCODE_PLATFORM = "VSCode"
 VSCODE_PRODUCT_NAME = "CodeBuddy"
@@ -488,7 +488,7 @@ def new_request_trace_id():
 
 
 def vscode_trace_headers():
-    """官方 VSCode 扩展 4.12.44272834 的链路头族（B3，无 traceparent）。
+    """官方 VSCode 扩展 5.1.46889733 的链路头族（B3，无 traceparent）。
 
     官方 model-provider 的 trace span 头（`OpenTelemetrySpan.requestHeaders`）：
     `X-Trace-ID` = `X-B3-TraceId` = traceId；`X-B3-SpanId` 是每请求随机的
@@ -607,7 +607,7 @@ def build_identity_headers(product, realm, uid, token,
                 "codebuddy.conversation_request_id=%s" % (conv, conv_req_id)
             )
     elif product == PRODUCT_VSCODE:
-        # 官方 VSCode 扩展 4.12.44272834 的 chat 请求头（解包源码实锤）：
+        # 官方 VSCode 扩展 5.1.46889733 的 chat 请求头（解包源码实锤）：
         #   - 全局拦截器：UA / X-IDE-* / X-Product-Version（UserAgent +
         #     CustomHeadersHttpProxyInterceptor）、X-Env-ID（HttpEnvRoute）、
         #     X-Request-Trace-Id（CustomHeadersHttpProxyInterceptor，每请求一个

@@ -202,13 +202,15 @@ export PYTHONPATH=backend   # PowerShell: $env:PYTHONPATH = "backend"
 python -X utf8 tests/run_all.py
 ```
 
-- 413 个套件：309 个 Python + 104 个 JS（`node` 须在 `PATH` 上）。
+- 414 个套件：309 个 Python + 105 个 JS（`node` 须在 `PATH` 上）。
 - 完整版本更新历史请参阅 [**docs/CHANGELOG.md**](https://github.com/niyouqianma/workbuddy2api-hub/blob/main/docs/CHANGELOG.md)。
 
 ---
 
 ### Unreleased
 
+- **CLI 出站身份支持 `X-Device-Token`（对齐官方 CLI 2.192.0 / VSCode 5.1.46889733）**：官方 CodeBuddy CLI `2.192.0` 已内置 TuringShield 设备令牌采集并会在模型请求/续期上发送 `X-Device-Token`；本改动移除网关中「CLI 身份一律不发 token」的旧限制，使 `product=cli` 的 CN 账号与 `workbuddy` / `vscode` 一样按五层解析注入 `X-Device-Token`（chat / media / billing / probe / refresh，Python + Go 双内核），Intl 仍默认关闭。单账号诊断接口不再把 CLI 标记为 `cli_identity` 禁止；缺 token 时状态为 `allowed=true, ready=false`。同时将 CLI 默认身份版本更新为 `2.192.0`、VSCode 扩展默认身份版本更新为 `5.1.46889733`。外部供给脚本 `scripts/device-token/generate.cjs` 新增 `--client workbuddy|cli|vscode`，按产品调用对应官方 SDK API、通道与产品参数生成正确 token。
+- **CLI outbound identity now supports `X-Device-Token` (aligned with official CLI 2.192.0 / VSCode 5.1.46889733)**: CodeBuddy CLI `2.192.0` now collects TuringShield device tokens and sends `X-Device-Token` on model/refresh requests. Remove the gateway's legacy "CLI never sends a token" restriction so CN `product=cli` accounts resolve and send the token through the same five layers as `workbuddy`/`vscode` (chat/media/billing/probe/refresh in both Python and Go); Intl stays off by default. Per-account diagnostics no longer report `cli_identity`; a CLI account without a token reports `allowed=true, ready=false`. Default identity versions are bumped to CLI `2.192.0` and VSCode extension `5.1.46889733`. The external `scripts/device-token/generate.cjs` feeder now accepts `--client workbuddy|cli|vscode` and calls the matching official SDK API, channel, and product parameters.
 - **外部设备令牌面板可视化、单账号诊断接口与国内版 401/12153 说明**：新增脱敏单账号诊断接口 `GET /settings/device-token/accounts/<uid>`（严格按五层优先级与 CLI/国际版边界返回命中来源、前缀、字节数与提示，绝不回显原文）；设置页「设备 Token 文件」卡片新增脱敏状态徽章、一键复制推送 curl 模板、一键「清空推送」（`DELETE /settings/device-token?all=1`）及可折叠的国内版 401/12153 本地说明块；账号详情编辑弹窗新增「外部设备令牌」区域（支持逐号立即检查、复制按号推送 curl 与清除该号推送）。新增 `tests/_test_device_token_panel_ui.js`。
 - **External device-token dashboard visualization, per-account status API & CN 401/12153 notice**: Added redacted `GET /settings/device-token/accounts/<uid>` diagnostics mirroring the 5-layer precedence and CLI/Intl gates (never echoing full tokens); enhanced the Settings card with status pills, placeholder push `curl` copy, one-click clear-pushes (`DELETE /settings/device-token?all=1`), and a collapsible local CN 401/12153 notice; added an External Device Token section to the account edit dialog with per-account check, push `curl` copy, and per-account clear. Adds `tests/_test_device_token_panel_ui.js`.
 

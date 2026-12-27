@@ -44622,7 +44622,7 @@ function quickMatches(items, query){
     var label = '未配置';
     var color = 'var(--dim)';
     if(status.allowed === false){
-      label = status.blocked_reason === 'cli_identity' ? 'CLI 不发送' : '国际版默认关';
+      label = '国际版默认关';
       color = 'var(--dim)';
     } else if(status.stale === true){
       label = '已陈旧';

@@ -435,10 +435,10 @@ class IdentityOnRetryTests(unittest.TestCase):
         self.assertNotEqual(first["x-request-id"], second["x-request-id"])
         self.assertNotEqual(first["x-conversation-id"],
                             second["x-conversation-id"])
-        # 官方 CLI 2.191.9 的身份头（含 X-Agent-Core 与 OpenAI Node SDK 7.39.0 的指纹头）。
+        # 官方 CLI 2.192.0 的身份头（含 X-Agent-Core 与 OpenAI Node SDK 7.39.0 的指纹头）。
         self.assertEqual(first["user-agent"],
-                         "CLI/2.191.9 CodeBuddy/2.191.9")
-        self.assertEqual(first["x-ide-version"], "2.191.9")
+                         "CLI/2.192.0 CodeBuddy/2.192.0")
+        self.assertEqual(first["x-ide-version"], "2.192.0")
         self.assertEqual(first["x-agent-runtime"], "other")
         self.assertEqual(first["x-agent-core"], "agent-cli")
         self.assertEqual(first["x-private-data"], "true")

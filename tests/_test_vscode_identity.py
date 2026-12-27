@@ -1,6 +1,6 @@
-"""官方 VSCode 扩展 4.12.44272834 的出站身份必须逐项对齐。
+"""官方 VSCode 扩展 5.1.46889733 的出站身份必须逐项对齐。
 
-来源：Open VSX 包 `Tencent-Cloud.coding-copilot` 4.12.44272834 的解包源码
+来源：Open VSX 包 `Tencent-Cloud.coding-copilot` 5.1.46889733 的解包源码
 （只读分析，见 `pkg/vsix/extension`，`out/extension/index.js` 的模块偏移写在
 每条断言旁）：
 
@@ -75,11 +75,11 @@ def dashed_uuid(value):
     return len(value) == 36 and value.count("-") == 4
 
 
-INTL_UA = "VSCode/1.151.1 CodeBuddy/4.12.44272834"
+INTL_UA = "VSCode/1.151.1 CodeBuddy/5.1.46889733"
 
 print("[1] product constants follow the official extension")
-check("productVersion is 4.12.44272834",
-      wb_identity.VSCODE_PRODUCT_VERSION == "4.12.44272834")
+check("productVersion is 5.1.46889733",
+      wb_identity.VSCODE_PRODUCT_VERSION == "5.1.46889733")
 check("host VSCode version stays 1.151.1 (constant)",
       wb_identity.VSCODE_IDE_VERSION == "1.151.1")
 check("UA is VSCode/<host> CodeBuddy/<extension>",
@@ -88,7 +88,7 @@ _saved_ide = os.environ.get("WB_VSCODE_IDE_VERSION")
 os.environ["WB_VSCODE_IDE_VERSION"] = "1.120.0"
 try:
     check("WB_VSCODE_IDE_VERSION overrides the host version",
-          wb_identity.vscode_ua() == "VSCode/1.120.0 CodeBuddy/4.12.44272834",
+          wb_identity.vscode_ua() == "VSCode/1.120.0 CodeBuddy/5.1.46889733",
           wb_identity.vscode_ua())
 finally:
     if _saved_ide is None:
@@ -112,7 +112,7 @@ check("X-IDE-Type / X-IDE-Name are VSCode",
 check("X-IDE-Version is the host VSCode version",
       h.get("X-IDE-Version") == "1.151.1", h.get("X-IDE-Version"))
 check("X-Product-Version is the extension version",
-      h.get("X-Product-Version") == "4.12.44272834", h.get("X-Product-Version"))
+      h.get("X-Product-Version") == "5.1.46889733", h.get("X-Product-Version"))
 check("X-Env-ID is production", h.get("X-Env-ID") == "production", h.get("X-Env-ID"))
 check("X-Product is kept (main-chat evidence pending a 5.8.x capture)",
       h.get("X-Product") == "SaaS", h.get("X-Product"))
@@ -192,7 +192,7 @@ check("the CN site does not send X-Private-Data",
 check("the CN site keeps the CN domain", cn.get("X-Domain") == "www.workbuddy.cn")
 check("the CN site uses the same UA/versions",
       cn.get("User-Agent") == INTL_UA
-      and cn.get("X-Product-Version") == "4.12.44272834")
+      and cn.get("X-Product-Version") == "5.1.46889733")
 
 print()
 print("[6] Account.headers wires model / conversation id / device token through")
@@ -310,7 +310,7 @@ if len(upstream.calls) >= 2:
           first.get("user-agent"))
     check("X-IDE-Version / X-Product-Version go out",
           first.get("x-ide-version") == "1.151.1"
-          and first.get("x-product-version") == "4.12.44272834")
+          and first.get("x-product-version") == "5.1.46889733")
     check("X-Model-ID goes out with the payload's model",
           first.get("x-model-id") == PAYLOAD["model"], first.get("x-model-id"))
     check("X-Agent-Intent / X-Agent-Type / X-Private-Data go out",
@@ -370,8 +370,8 @@ check("desktop does not get X-Model-ID / X-Product-Version / X-Request-Trace-Id"
       "X-Model-ID" not in d and "X-Product-Version" not in d
       and "X-Request-Trace-Id" not in d)
 c = wb_identity.build_identity_headers("cli", "intl", "u1", "tok", model="ignored")
-check("CLI UA stays CLI/2.191.9 CodeBuddy/2.191.9",
-      c.get("User-Agent") == "CLI/2.191.9 CodeBuddy/2.191.9", c.get("User-Agent"))
+check("CLI UA stays CLI/2.192.0 CodeBuddy/2.192.0",
+      c.get("User-Agent") == "CLI/2.192.0 CodeBuddy/2.192.0", c.get("User-Agent"))
 check("CLI keeps Request-ID = Message-ID",
       c.get("X-Request-ID") == c.get("X-Conversation-Message-ID"))
 check("CLI does not get X-Model-ID / X-Request-Trace-Id",

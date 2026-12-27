@@ -127,11 +127,12 @@ const byId = id => dom.byId(id);
 
   // 4. Account detail rendering across states
   api.a2RenderAccountDeviceToken({
-    allowed: false, blocked_reason: 'cli_identity', effective_source: 'none',
+    allowed: true, blocked_reason: '', effective_source: 'none',
     ready: false, stale: false, length: 0, token_prefix: '', expires_at: 0,
-    has_account_push: false, hint: 'CLI 身份不发送',
+    has_account_push: false, hint: 'CLI 2.192.0 起发送 X-Device-Token',
   });
-  assert.strictEqual(byId('a2EditDevTokBadge').textContent, 'CLI 不发送');
+  assert.strictEqual(byId('a2EditDevTokBadge').textContent, '未配置');
+  assert(byId('a2EditDevTokSummary').textContent.includes('CLI 2.192.0'));
   assert.strictEqual(byId('a2EditDevTokClearBtn').hidden, true);
 
   api.a2RenderAccountDeviceToken({

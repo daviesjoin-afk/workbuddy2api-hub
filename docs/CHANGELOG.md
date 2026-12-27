@@ -1,5 +1,7 @@
 ## Unreleased
 
+- **CLI 身份支持 `X-Device-Token`（对齐官方 CLI 2.192.0 / VSCode 5.1.46889733）**：官方 `@tencent-ai/codebuddy-code@2.192.0` 解包显示其内置 TuringShield 令牌采集（`dist/turing-device-token-worker.js`）并在模型请求/续期上发送 `X-Device-Token`；VSCode 5.1.46889733 使用 `@tencent/turing-shield-sdk` 1.6.3，CN 两者均使用通道 109137（WorkBuddy 桌面为 109144）。网关移除 Python/Go 中 CLI 身份跳过 token 的旧逻辑，CN `product=cli` 账号按五层优先级注入 token（chat/media/billing/probe/refresh）；Intl 仍遵循 `upstream.device_token_intl` 默认关闭。单账号诊断对 CLI 不再返回 `cli_identity`，无 token 时为 `allowed=true, ready=false`；CLI / VSCode 默认身份版本同步更新为 `2.192.0` / `5.1.46889733`。外部供给脚本 `scripts/device-token/generate.cjs` 新增 `--client workbuddy|cli|vscode`，按产品调用对应官方 SDK API、通道和产品参数。
+- **CLI identity now sends `X-Device-Token` (aligned with official CLI 2.192.0 / VSCode 5.1.46889733)**: The unpacked `@tencent-ai/codebuddy-code@2.192.0` bundles TuringShield token capture (`dist/turing-device-token-worker.js`) and sends `X-Device-Token` on model/refresh requests; VSCode 5.1.46889733 uses `@tencent/turing-shield-sdk` 1.6.3, with both CN clients on channel 109137 (WorkBuddy desktop uses 109144). Removed the legacy Python/Go CLI exemptions so CN `product=cli` accounts resolve tokens through the same five layers (chat/media/billing/probe/refresh); Intl still follows `upstream.device_token_intl` (off by default). Per-account diagnostics no longer report `cli_identity`; missing tokens report `allowed=true, ready=false`. Default CLI/VSCode identity versions are bumped to `2.192.0` / `5.1.46889733`. The external feeder `scripts/device-token/generate.cjs` now accepts `--client workbuddy|cli|vscode` and calls the matching official SDK API, channel, and product parameters.
 - **外部设备令牌面板可视化、单账号诊断接口与国内版 401/12153 说明**：新增脱敏单账号诊断接口 `GET /settings/device-token/accounts/<uid>`（严格按五层优先级与 CLI/国际版边界返回命中来源、脱敏前缀、字节数与提示）；设置页「设备 Token 文件」卡片新增脱敏状态徽章、一键复制推送 curl 模板、一键「清空推送」及可折叠的国内版 401/12153 本地说明块；账号详情编辑弹窗新增「外部设备令牌」区域（支持逐号立即检查、复制按号推送 curl 与清除该号推送）。新增 `tests/_test_device_token_panel_ui.js`。
 
 ## v2.9.1
@@ -1966,4 +1968,3 @@ Windows 便携包补一个可选的前台窗口启动入口：默认仍是静默
 ## v1.4.5
 
 - **GPT 系列流式 Token 与生成速度修复**：忽略中间帧全 0 的 usage 占位，并加入断流 Fallback 估算，修复 `gpt-5.6-luna` / `gpt-6-astra` 等模型输入输出为 0、生成速度缺失的问题。
-

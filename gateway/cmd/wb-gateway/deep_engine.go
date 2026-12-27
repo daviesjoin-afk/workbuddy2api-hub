@@ -1239,7 +1239,7 @@ func (g *gateway) deepRequest(w http.ResponseWriter, r *http.Request, routeName 
 				}
 			}
 		}
-		if p.AccountsDir != "" && !provider && p.Profiles[a.UID] != "cli" && plan.Upstream.Headers != nil {
+		if p.AccountsDir != "" && !provider && plan.Upstream.Headers != nil {
 			freshDevTok := resolveDiskDeviceToken(p.AccountsDir, readDiskUpstreamDeviceConfig(p.AccountsDir), a.Realm, a.UID, p.AccountDeviceTokens[a.UID], "")
 			if freshDevTok != "" {
 				plan.Upstream.Headers["X-Device-Token"] = freshDevTok

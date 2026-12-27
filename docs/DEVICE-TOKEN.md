@@ -1,6 +1,6 @@
 # `X-Device-Token` 配置教程（国内版 CN）
 
-本文提供 `v2.9.1` 起 `X-Device-Token` 的完整配置指南，用于解决国内版（CN）账号「重登后连续请求 20 次正常、第 21 次返回 `401` / `refresh` 返回 `12153 invalid_grant: refresh token revoked`」的问题。
+本文提供 `v2.9.1` 起 `X-Device-Token` 的完整配置指南，用于解决国内版（CN）账号「重登后连续请求 20 次正常、第 21 次返回 `401` / `refresh` 返回 `12153 invalid_grant: refresh token revoked`」的问题。官方 CodeBuddy CLI `2.192.0` 起也采集并在模型请求上发送 `X-Device-Token`，因此 `product=cli` 的国内账号同样需要配置。
 
 > **说明**：本仓库与 Docker 镜像**不内置、不下载**官方 `turing-sdk`、`node.exe` 或 Wine 运行时，也不会伪造假的 `X-Device-Token`。未配置真实 token 时，网关会优雅省略该请求头。
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | **仅使用国际版（Intl）** | **不需要**（`upstream.device_token_intl` 默认为 `false`） |
 | **使用国内版（CN）且遇到 20 次请求后 401 / `12153`** | **需要** |
-| **仅使用 `product=cli` 身份** | **不需要**（CLI 身份无论哪个区域均不发送 `X-Device-Token`） |
+| **使用 `product=cli` 身份（CN）** | **需要**（官方 CLI `2.192.0` 起发送 `X-Device-Token`；本网关按同一五层解析注入） |
 
 ### 五层优先级与校验规则（Python + Go 双内核完全一致）
 
@@ -30,13 +30,24 @@
 - **长度与字符**：上限 **4096 字节（4KB）**（官方 SDK 实测完整 `v3:` 令牌约 **1054–1250 字节**；读文件留 64B 换行余量），仅接受**单行可见 ASCII**（`0x21..0x7e`）。
 - **国内版（CN）**：默认开启。
 - **国际版（Intl）**：默认关闭（`upstream.device_token_intl: false`），避免多号共用同一设备 token 被关联。
-- **CLI 身份（`product=cli`）**：无论哪个区域均不发送。
+- **CLI 身份（`product=cli`）**：从官方 CLI `2.192.0` 起与 workbuddy/vscode 一样发送；CN 默认开启，Intl 仍遵循 `upstream.device_token_intl`（默认关闭）。缺少 token 时省略该头，不伪造 `X-Device-Token-Error`。
+- **按产品生成、不要跨产品复用**：官方 WorkBuddy 桌面端 CN 通道为 `109144`（WorkBuddy / 5.13.2），CLI `2.192.0` 与 VSCode `5.1.46889733` CN 通道为 `109137`。同一账号应配置其当前 `product` 对应 SDK/通道生成的 token，并在切换产品后重新生成；三个产品 token 的协议头相同，但不应假设可跨通道互换。
 
 ---
 
 ## 1. 第一步：准备外部 Feeder（`scripts/device-token/generate.cjs`）
 
-仓库附带了无外部依赖的纯 Node 脚本 `scripts/device-token/generate.cjs`，可调用你本机已安装官方客户端里的 `native/turing-sdk`，支持 **`--out` 原子写文件** 和 **`--push` 直接推送 HTTP API**（可同时使用），且日志只输出长度、绝不打印令牌正文。
+仓库附带了无外部依赖的纯 Node 脚本 `scripts/device-token/generate.cjs`，可调用本机已安装官方客户端里的 TuringShield SDK，支持 **`--out` 原子写文件** 和 **`--push` 直接推送 HTTP API**（可同时使用），且日志只输出长度、绝不打印令牌正文。
+
+脚本通过 `--client workbuddy|cli|vscode`（默认 `workbuddy`）选择官方 SDK API、通道和产品参数：
+
+| `--client` | 官方 SDK / API | CN 默认通道 | 默认产品 / 版本 |
+| --- | --- | --- | --- |
+| `workbuddy` | 桌面端 `native/turing-sdk`（`index.cjs`，`configure` + `fetchDeviceToken`） | `109144` | `WorkBuddy` / `5.13.2` |
+| `cli` | 官方 CLI 2.192.0 SDK（`configure` + `fetchDeviceToken`；产品/版本不传，走原生默认） | `109137` | 原生默认（`undefined`） |
+| `vscode` | 官方 VSCode 5.1.46889733 的 `@tencent/turing-shield-sdk` 1.6.3（`initialize` + `fetchRiskDetect`） | `109137` | `CodeBuddy` / `5.1.46889733` |
+
+`--sdk` 可指向：WorkBuddy 的 `native/turing-sdk` 目录；CLI 官方包根目录、`vendor/turing/win32-x64` 或 `turing_sdk.node`；VSCode 扩展的 `native/turing-shield` 目录或原生 addon。可用 `--channel` / `--product` / `--version` 覆盖默认值，环境变量为 `WB_TURING_CLIENT`、`WB_TURING_SDK_DIR`、`WB_TURING_CHANNEL`、`WB_TURING_PRODUCT`、`WB_TURING_VERSION`。**不要把一个产品的 token 复用到另一个产品**：WorkBuddy 与 CLI/VSCode 的通道不同，且 VSCode 使用不同 SDK API。
 
 ### 方案 A：Windows 宿主机（无需单独装 Node）
 
@@ -45,6 +56,7 @@
 ```powershell
 $env:ELECTRON_RUN_AS_NODE = "1"
 & "C:\path\to\WorkBuddy.exe" scripts\device-token\generate.cjs `
+  --client workbuddy `
   --sdk "C:\path\to\resources\app.asar.unpacked\native\turing-sdk" `
   --out "C:\workbuddy\device-token.txt" `
   --push "http://127.0.0.1:8788" `
@@ -54,15 +66,24 @@ $env:ELECTRON_RUN_AS_NODE = "1"
 
 按号隔离推送时加上 `--uid <账号UID>`。用「任务计划程序」每 **3–4 分钟**执行一次。
 
+CLI / VSCode 的 SDK 不是 Electron 宿主内置的 WorkBuddy 版本时，直接用本机 `node.exe` 指向对应官方 SDK：
+
+```powershell
+node scripts\device-token\generate.cjs --client cli `
+  --sdk "C:\path\to\codebuddy-code\package" --out "C:\workbuddy\token-cli.txt"
+node scripts\device-token\generate.cjs --client vscode `
+  --sdk "C:\path\to\extension\out\extension\native\turing-shield" --out "C:\workbuddy\token-vscode.txt"
+```
+
 ### 方案 B：Linux 无头服务器（`wine64` + Windows `node.exe` + systemd）
 
 1. 安装 `wine64`：
    ```bash
    sudo apt-get install -y --no-install-recommends wine64
    ```
-2. 将官方 Windows 版 `native/turing-sdk/` 目录与 Windows 版 `node.exe`（v22）放到 `/opt/turing-linux/`。
+2. 将对应官方 Windows 版 SDK（WorkBuddy `native/turing-sdk/`、CLI 包、VSCode `native/turing-shield/`）与 Windows 版 `node.exe`（v22+）放到 `/opt/turing-linux/`。
 3. **避坑**：直接用 `subprocess.check_output` 或 shell `$(...)` 捕获 `wine64` 输出可能被 `wineserver` 继承管道句柄而卡死，请重定向 stdout/stderr 到临时文件再读取（systemd 写 journal 不受影响）。
-4. 使用 `systemd.timer`（如 `OnUnitActiveSec=180s`）定时执行 `generate.cjs` 原子更新文件或 `--push`。
+4. 使用 `systemd.timer`（如 `OnUnitActiveSec=180s`）按账号的 `product` 选择对应 `--client` / SDK 定时执行 `generate.cjs`，原子更新文件或 `--push`。
 
 ### Docker / NAS 部署建议
 

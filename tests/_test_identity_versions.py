@@ -48,8 +48,8 @@ class DefaultVersionTests(unittest.TestCase):
         self.assertEqual(defaults["desktop_cli"], "2.185.0")
         self.assertEqual(defaults["desktop_cli_cn"], "2.185.0")
         self.assertEqual(wb_identity.vscode_ua(),
-                         "VSCode/1.151.1 CodeBuddy/4.12.44272834")
-        self.assertEqual(wb_identity.cli_version(), "2.191.9")
+                         "VSCode/1.151.1 CodeBuddy/5.1.46889733")
+        self.assertEqual(wb_identity.cli_version(), "2.192.0")
         self.assertEqual(wb_identity.sdk_version(), "7.39.0")
         self.assertEqual(wb_identity.node_version(), "v22.21.1")
 

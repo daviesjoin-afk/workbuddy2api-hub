@@ -131,7 +131,8 @@ class AccountDeviceTokenTests(unittest.TestCase):
             deviceToken="cli-account-token",
         )
         self.assertNotIn("X-Device-Token", intl.headers())
-        self.assertNotIn("X-Device-Token", cli.headers())
+        # 2.192.0+ official CLI also sends X-Device-Token; CLI is no longer exempt.
+        self.assertEqual(cli.headers()["X-Device-Token"], "file-token")
 
     def test_device_token_file_accepts_sdk_length_tokens(self):
         """#264: 官方 SDK 产出的 v3 令牌 1054-1222 字节，不能被旧 1KB 上限判空。"""
@@ -159,6 +160,52 @@ class AccountDeviceTokenTests(unittest.TestCase):
         self.assertFalse(
             wb_accounts.device_token_status(self.directory)["loaded"]
         )
+
+    def test_cli_identity_sends_token_for_chat_media_billing_and_refresh(self):
+        """CLI 2.192.0+ also sends X-Device-Token; CLI is no longer exempt."""
+        token_file = os.path.join(self.directory, "device-token.txt")
+        with open(token_file, "w", encoding="utf-8") as fh:
+            fh.write("cli-file-token\n")
+        wb_settings.set_upstream_config(
+            self.directory, {"device_token_file": token_file}
+        )
+        cli = make_account(
+            self.directory,
+            uid="uid-cli-promoted",
+            product="cli",
+            realm="cn",
+            refreshToken="refresh-fixture",
+        )
+        for purpose in ("chat", "media", "billing"):
+            headers = cli.headers(purpose=purpose)
+            self.assertEqual(headers.get("X-Device-Token"), "cli-file-token", purpose)
+            self.assertNotIn("X-Device-Token-Error", headers, purpose)
+        with mock.patch.object(
+            wb_accounts, "http_json", side_effect=RuntimeError("stop")
+        ) as http_call:
+            self.assertFalse(cli.refresh())
+            self.assertEqual(
+                http_call.call_args.kwargs["headers"].get("X-Device-Token"),
+                "cli-file-token",
+            )
+        # Missing token on a CN CLI account: allowed identity, but not ready,
+        # and no invented X-Device-Token-Error header.
+        wb_settings.set_upstream_config(self.directory, {"device_token_file": ""})
+        wb_accounts.clear_device_token_cache()
+        missing = make_account(
+            self.directory,
+            uid="uid-cli-missing",
+            product="cli",
+            realm="cn",
+        )
+        headers = missing.headers(purpose="chat")
+        self.assertNotIn("X-Device-Token", headers)
+        self.assertNotIn("X-Device-Token-Error", headers)
+        status = wb_accounts.account_device_token_status(self.directory, missing)
+        self.assertTrue(status["allowed"])
+        self.assertEqual(status["blocked_reason"], "")
+        self.assertFalse(status["ready"])
+        self.assertEqual(status["product"], "cli")
 
     def test_reload_and_status_are_redacted_diagnostics(self):
         token_file = os.path.join(self.directory, "device-token.txt")
@@ -666,11 +713,20 @@ class DeviceTokenV291Tests(unittest.TestCase):
             "uid": "u-intl-1", "accessToken": "tok-3", "realm": "intl", "product": "workbuddy",
         })
 
-        # CLI blocked
+        # CLI 2.192.0+ uses the same five-layer resolver and CN/Intl boundaries.
         st_cli = wb_accounts.account_device_token_status(self.directory, acct_cli)
-        self.assertFalse(st_cli["allowed"])
-        self.assertEqual(st_cli["blocked_reason"], "cli_identity")
+        self.assertTrue(st_cli["allowed"])
+        self.assertEqual(st_cli["blocked_reason"], "")
         self.assertFalse(st_cli["ready"])
+        acct_cli_token = wb_accounts.Account({
+            "uid": "u-cli-2", "accessToken": "tok-4", "realm": "cn", "product": "cli",
+            "deviceToken": "v3:cli-secret-token",
+        })
+        st_cli_token = wb_accounts.account_device_token_status(self.directory, acct_cli_token)
+        self.assertTrue(st_cli_token["allowed"])
+        self.assertTrue(st_cli_token["ready"])
+        self.assertEqual(st_cli_token["effective_source"], "account_saved")
+        self.assertNotIn("v3:cli-secret-token", json.dumps(st_cli_token))
 
         # Intl default off
         st_intl = wb_accounts.account_device_token_status(self.directory, acct_intl)

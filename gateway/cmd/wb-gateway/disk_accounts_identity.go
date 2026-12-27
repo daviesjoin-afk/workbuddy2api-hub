@@ -263,7 +263,10 @@ func diskIdentity(doc diskCredential, info diskAccountDetails, opts *diskAccount
 		h["X-Requested-With"], h["X-CodeBuddy-Request"] = "XMLHttpRequest", "1"
 	}
 	devTok := resolveDiskDeviceToken(opts.AccountsDir, opts.Upstream, realm, doc.UID, info.DeviceToken, info.Device)
-	if profile != "cli" && devTok != "" {
+	// Since CodeBuddy CLI 2.192.0 the official CLI also sends X-Device-Token
+	// (TuringShield) on model/auth requests; CLI, VSCode and WorkBuddy share the
+	// same five-layer resolver and realm boundary.
+	if devTok != "" {
 		h["X-Device-Token"] = devTok
 	} else if profile == "vscode" && info.EnterpriseID == "" {
 		h["X-Device-Token-Error"] = "sdk_not_initialized"
