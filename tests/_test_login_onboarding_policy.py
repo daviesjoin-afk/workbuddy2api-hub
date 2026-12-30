@@ -2,6 +2,7 @@
 
 import base64
 import concurrent.futures
+import io
 import json
 import os
 import sys
@@ -451,6 +452,82 @@ class ManagementRoutesOnboardingTest(unittest.TestCase):
                 with self.assertRaises(wb_management_accounts.AccountRequestError) as cm:
                     wb_management_accounts.accounts_set(wb_proxy, {"uid": "u-route-1", "warmupUntil": bad_wu})
                 self.assertEqual(cm.exception.args[0], 400)
+
+
+
+class AuthStatePresenceHeaderGateTest(unittest.TestCase):
+    """auth/state presence headers must track the session_heartbeat switch."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+        wb_accounts.clear_device_token_cache()
+        self.addCleanup(wb_accounts.clear_device_token_cache)
+        token_file = os.path.join(self.dir, "dt-login.txt")
+        with open(token_file, "w", encoding="utf-8") as fh:
+            fh.write("v3:login-presence-test-token\n")
+        wb_settings.set_upstream_config(self.dir, {"device_token_file": token_file})
+        self.pool = wb_accounts.AccountPool(self.dir)
+
+    def _run_login(self, state, uid):
+        captured = []
+
+        def fake_http_json(url, data=None, method="GET", headers=None, timeout=30, retries=1, log=None, proxy=""):
+            captured.append((url, dict(headers or {})))
+            if "auth/state" in url:
+                return {"code": 0, "data": {"state": state, "authUrl": "https://example.invalid/auth"}}
+            return {"code": 0, "data": {
+                "accessToken": _fake_jwt(uid), "refreshToken": "rt-" + uid,
+                "domain": "copilot.tencent.com",
+            }}
+
+        class _Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        with mock.patch.object(wb_accounts, "http_json", side_effect=fake_http_json), \
+             mock.patch.object(wb_accounts, "urlopen", side_effect=lambda *a, **k: _Resp(b'{"code":0,"data":{}}')), \
+             mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: _Resp(b'{"code":0,"data":{}}')), \
+             mock.patch.object(wb_accounts, "jwt_exp", return_value=0), \
+             mock.patch.object(wb_accounts.Account, "checkin"):
+            self.pool._start_login("cn", "CLI", "", "", False)
+            res = self.pool.poll_login(state)
+        return res, captured
+
+    def test_cn_login_omits_desktop_presence_headers_when_heartbeat_off(self):
+        res, captured = self._run_login("st-gate-off", "u-gate-off")
+        self.assertEqual(res["status"], "ok")
+        state_hdrs = captured[0][1]
+        token_hdrs = captured[1][1]
+        self.assertNotIn("X-Device-Id", state_hdrs)
+        self.assertNotIn("X-Channel-Device-Id", state_hdrs)
+        self.assertNotIn("X-Device-Name", state_hdrs)
+        self.assertEqual(state_hdrs.get("X-Device-Token"), "v3:login-presence-test-token")
+        self.assertEqual(token_hdrs.get("X-Device-Token"), "v3:login-presence-test-token")
+        self.assertNotIn("X-Device-Id", token_hdrs)
+        acct = self.pool.get("u-gate-off")
+        self.assertIsNotNone(acct)
+        self.assertEqual(getattr(acct, "device_id", ""), "")
+        with open(acct.path, encoding="utf-8") as fh:
+            self.assertNotIn('"deviceId"', fh.read())
+
+    def test_cn_login_sends_presence_headers_only_when_heartbeat_on(self):
+        wb_settings.set_session_heartbeat_config(self.dir, {
+            "enabled": True, "interval_seconds": 120, "cn_only": True,
+        })
+        res, captured = self._run_login("st-gate-on", "u-gate-on")
+        self.assertEqual(res["status"], "ok")
+        state_hdrs = captured[0][1]
+        token_hdrs = captured[1][1]
+        self.assertIn("X-Device-Id", state_hdrs)
+        self.assertEqual(state_hdrs.get("X-Channel-Device-Id"), state_hdrs["X-Device-Id"])
+        self.assertIn("X-Device-Name", state_hdrs)
+        self.assertNotIn("X-Device-Id", token_hdrs)
+        acct = self.pool.get("u-gate-on")
+        self.assertEqual(acct.device_id, state_hdrs["X-Device-Id"])
+        with open(acct.path, encoding="utf-8") as fh:
+            self.assertIn(state_hdrs["X-Device-Id"], fh.read())
 
 
 if __name__ == "__main__":

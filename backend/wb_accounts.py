@@ -7929,8 +7929,20 @@ class AccountPool(object):
         login_device_token = self._login_device_token(realm)
         if login_device_token:
             headers["X-Device-Token"] = login_device_token
-        login_device_id = str(uuid.uuid4())
-        headers.update(device_report_headers(login_device_id))
+        # X-Device-Id / X-Device-Name bind a desktop presence session that must
+        # follow up with sessions/report + heartbeat. Sending them while
+        # session_heartbeat is disabled (the default) makes upstream revoke the
+        # fresh grant (12153) within minutes; raw auth/state capture omits them.
+        login_device_id = ""
+        pool_dir = getattr(self, "dir", "")
+        try:
+            heartbeat_on = bool(pool_dir and wb_settings.session_heartbeat_config(
+                pool_dir).get("enabled"))
+        except Exception:
+            heartbeat_on = False
+        if heartbeat_on:
+            login_device_id = str(uuid.uuid4())
+            headers.update(device_report_headers(login_device_id))
         payload = http_json(url, data=b"{}", method="POST", headers=headers,
                             timeout=30, retries=3, log=self.log, proxy=proxy_url)
         data = payload.get("data") or {}

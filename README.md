@@ -207,6 +207,10 @@ python -X utf8 tests/run_all.py
 
 ---
 
+### Unreleased
+
+- **修复默认未开启会话心跳时 OAuth 新登录会话数分钟内被上游吊销（`12153 refresh token revoked`）**：`v2.9.2` 起 `auth/state` 无条件发送桌面会话在线协议 `X-Device-Id` / `X-Channel-Device-Id` / `X-Device-Name` 头并落盘随机 `deviceId`，而 `session_heartbeat` 默认关闭导致该设备会话从不发送 `sessions/report` 与心跳，且与 `docs/OUTBOUND-HEADER-AUDIT.md` 记录的 `auth/state` 6 个轻量 Web 头抓包不符；现仅在显式开启 `session_heartbeat.enabled` 时发送设备在线头并持久化同一 `deviceId` 供心跳使用，默认恢复原始抓包的轻量 Web 头（`X-Device-Token` 注入逻辑不变）；回归测试补充于 `tests/_test_login_onboarding_policy.py`。
+
 ### v2.9.4
 
 - **账号表表头多选筛选（WPS / Excel 风格）**：WorkBuddy（`档位 / 标签 / 调用 / 状态 / 任务 / 活动 / 出口`）、CodeArts（`状态 / 出口 / 签到`）与小浣熊（`标签 / 状态 / 活动 / 出口`）三张账号表支持表头漏斗多选筛选（列内 OR、跨列 AND、联动计数、保留 0 命中已选项、搜索/全选/反选/清空/仅选），点击漏斗不触发排序，状态与 `th.textContent` 保持干净；新增 `tests/_test_account_col_filter.js`。
