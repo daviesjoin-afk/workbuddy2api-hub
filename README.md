@@ -207,6 +207,11 @@ python -X utf8 tests/run_all.py
 
 ---
 
+### Unreleased
+
+- **修复路由调度页「最近 24 小时路由统计」加载失败**：为只读接口 `GET /settings/routing/stats` 补上请求分发入口（仍要求面板登录，并保留原 `POST` 入口兼容），在 `tests/_test_routing_order.py` 增加真实 HTTP 回归测试，验证统计返回数据及未登录时的 `401`。
+- **Fix 24-hour routing statistics failing to load in the Routing dashboard**: Adds a `GET /settings/routing/stats` dispatch entry for the read-only endpoint (panel login still required; the existing `POST` entry remains for compatibility) and real HTTP regression tests in `tests/_test_routing_order.py` covering the summary payload and unauthenticated `401`.
+
 ### v2.9.6
 
 - **慢速模式 + 临期账号优先（Python + Go + 面板 UI）**：新增 `slow_mode` 设置，支持按渠道（`cn` / `intl` / `codearts` / `raccoon`）锁定单健康账号、单连接、并发上限 `≤ 2`，繁忙时排队等待不拉起第二个号（且不阻塞其他渠道）；仅在当前账号触发限流/冷却/额度耗尽/401/不可用时才顺延切换；可选 `prefer_expiring`（选号/切号优先积分最早到期账号）；新增 `tests/_test_slow_mode.py`、`tests/_test_slow_mode_ui.js` 与 Go `slow_mode_test.go`。

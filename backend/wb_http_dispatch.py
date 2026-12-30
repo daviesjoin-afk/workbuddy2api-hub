@@ -215,6 +215,8 @@ class GatewayDispatch:
             return self._get_scheduler()
         if path == "/pricing":
             return self._get_pricing()
+        if path == "/settings/routing/stats":
+            return self._handle_routing_stats()
         if path == "/settings":
             return self._get_settings()
         if path == "/settings/data-backup":

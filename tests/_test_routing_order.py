@@ -12,13 +12,16 @@
 import io
 import json
 import os
+import sqlite3
 import sys
 import tempfile
+import time
 import types
 import threading
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend"))
@@ -439,6 +442,60 @@ class RoutingHttpTests(unittest.TestCase):
         self.assertTrue(prev.get("realm_first"))
         self.assertEqual([row["id"] for row in prev.get("stages") or []], swapped)
         self.assertIn("detail", prev["stages"][-1])
+
+    def test_routing_stats_get_reads_recent_events(self):
+        usage_dir = os.path.join(self.tmp.name, "usage")
+        os.makedirs(usage_dir)
+        now = time.time()
+        model_order = list(order_mod.DEFAULT_ORDER)
+        realm_order = list(order_mod.LOCKED_STAGES) + ["realm_fallback", "model_fallback"]
+        with closing(sqlite3.connect(os.path.join(usage_dir, "ledger.sqlite3"))) as con:
+            con.execute("CREATE TABLE events (at NUMERIC, raw BLOB)")
+            con.executemany(
+                "INSERT INTO events (at, raw) VALUES (?, ?)",
+                [
+                    (now, json.dumps({
+                        "fallback_stage": "model_fallback",
+                        "routing_order": model_order,
+                        "hops": 2,
+                    }).encode("utf-8")),
+                    (now - 60, json.dumps({
+                        "routing_order": realm_order,
+                        "hops": 1,
+                    }).encode("utf-8")),
+                    (now - 2 * 86400, json.dumps({
+                        "fallback_stage": "realm_fallback",
+                        "routing_order": realm_order,
+                        "hops": 9,
+                    }).encode("utf-8")),
+                ],
+            )
+            con.commit()
+
+        old_usage_dir = wb_proxy.USAGE_DIR
+        wb_proxy.USAGE_DIR = usage_dir
+        try:
+            code, data = self._request(
+                "GET", "/settings/routing/stats",
+                headers={"X-Panel-Token": self.panel_tok})
+        finally:
+            wb_proxy.USAGE_DIR = old_usage_dir
+
+        self.assertEqual(code, 200, data)
+        self.assertEqual(data, {
+            "ok": True,
+            "window_hours": 24,
+            "total": 2,
+            "fallback_stage": {"model_fallback": 1, "none": 1},
+            "orders": {"model_first": 1, "realm_first": 1},
+            "hops_avg": 1.5,
+            "hops_max": 2,
+        })
+
+    def test_routing_stats_get_requires_panel_login(self):
+        code, data = self._request("GET", "/settings/routing/stats")
+        self.assertEqual(code, 401)
+        self.assertIn("panel password required", data.get("error", {}).get("message", ""))
 
 
 class RoutingDiagnoseAndCleanupTests(unittest.TestCase):
