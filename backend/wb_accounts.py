@@ -7913,7 +7913,65 @@ class AccountPool(object):
                 return sanitize_header_value(tok)
         if not pool_dir:
             return ""
-        return sanitize_header_value(resolve_device_token(pool_dir, uid=""))
+        tok = sanitize_header_value(resolve_device_token(pool_dir, uid=""))
+        if tok:
+            return tok
+        return sanitize_header_value(self._fallback_login_device_token(pool_dir, realm))
+
+    def _fallback_login_device_token(self, pool_dir, realm):
+        """Directory mode without default.txt: borrow a fresh per-account token.
+
+        Strict per-UID lookup avoids cross-account fallback for runtime traffic,
+        but starting a brand-new CN OAuth session with no X-Device-Token at all
+        leaves the grant unbound to a TuringShield device. Prefer a token from an
+        account matching the configured default product, else the freshest file.
+        """
+        try:
+            cfg = wb_settings.upstream_config(pool_dir) or {}
+        except Exception:
+            cfg = {}
+        path = str(cfg.get("device_token_file") or "").strip()
+        if not path or not os.path.isdir(path):
+            return ""
+        try:
+            prefer_product = str(wb_settings.default_login_product(pool_dir, realm) or "")
+        except Exception:
+            prefer_product = ""
+        now = time.time()
+        candidates = []
+        try:
+            names = os.listdir(path)
+        except OSError:
+            return ""
+        for name in names:
+            if not name.endswith(".txt") or name == "default.txt":
+                continue
+            uid = name[:-4]
+            if not sanitize_device_token_uid(uid):
+                continue
+            full = os.path.join(path, name)
+            try:
+                if not os.path.isfile(full):
+                    continue
+                mtime = os.path.getmtime(full)
+                if now - mtime > 1800:
+                    continue
+            except OSError:
+                continue
+            prod = ""
+            try:
+                acct = self.get(uid)
+                prod = str(getattr(acct, "product", "") or "") if acct is not None else ""
+            except Exception:
+                prod = ""
+            rank = 0 if (prefer_product and prod == prefer_product) else 1
+            candidates.append((rank, -mtime, full))
+        candidates.sort()
+        for _rank, _mtime, full in candidates:
+            tok = _read_device_token_file(full)
+            if tok and valid_device_token(tok):
+                return tok
+        return ""
 
     def _start_login(self, realm, platform, slot_id, proxy_url, auto_slot):
         cfg = get_realm_config(realm)
@@ -7951,142 +8009,154 @@ class AccountPool(object):
         state = str(state or "").strip()
         with self._lock:
             info = self.logins.get(state)
+            if info and info.get("_poll_inflight"):
+                return {"status": "pending", "message": "login token exchange already in progress"}
+            if info:
+                info["_poll_inflight"] = True
         if not info:
             return {"status": "unknown", "message": "state not recognised - start the login again"}
-        if time.time() - info["created"] > LOGIN_TTL_SECONDS:
-            with self._lock: self.logins.pop(state, None)
-            return {"status": "expired", "message": "login window expired - start again"}
-        realm = info.get("realm") or "intl"
-        proxy_url = info.get("proxy") or ""
-        cfg = get_realm_config(realm)
-        url = "%s%s?state=%s" % (cfg["chat_upstream"], AUTH_TOKEN_PATH, urllib.parse.quote(state))
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/plain, */*",
-            "X-Requested-With": "XMLHttpRequest",
-            "User-Agent": cfg["billing_ua"],
-            "Origin": cfg["origin"],
-            "Referer": cfg["origin"] + "/",
-        }
-        login_device_token = sanitize_header_value(
-            info.get("device_token") or self._login_device_token(realm)
-        )
-        if login_device_token:
-            headers["X-Device-Token"] = login_device_token
         try:
-            payload = http_json(url, method="GET", headers=headers, timeout=30, retries=2,
-                                proxy=proxy_url)
-        except Exception as exc:
-            return {"status": "pending", "message": "poll error: %s" % exc}
-        code = payload.get("code")
-        if code == LOGIN_PENDING:
-            return {"status": "pending", "message": payload.get("msg") or "waiting for browser login"}
-        if code != 0:
-            return {"status": "error", "message": "code=%s msg=%s" % (code, payload.get("msg"))}
-        data = payload.get("data") or {}
-        token = data.get("accessToken")
-        if not token:
-            return {"status": "pending", "message": "waiting for token"}
-        uid = jwt_uid(token)
-        slot_id = info.get("proxy_slot") or ""
-        if info.get("auto_slot"):
-            # Re-login of a bound account keeps its exit; the auto pick only
-            # served this login (add() keeps the existing slot when ours is "").
-            with self._lock:
-                existing = self.get(uid)
-            if existing is not None and existing.proxy_slot:
-                slot_id = ""
-        nickname = ""
-        try:
-            acct_url = "%s%s?state=%s" % (cfg["chat_upstream"], LOGIN_ACCOUNT_PATH, urllib.parse.quote(state))
-            acct_headers = dict(headers)
-            acct_headers.pop("X-Device-Token", None)
-            acct_headers["Authorization"] = "Bearer " + token
-            req_acct = urllib.request.Request(acct_url, method="GET", headers=acct_headers)
-            # Direct logins keep the exact pre-slot path (plain urllib).
-            opened = (urlopen(req_acct, timeout=15, proxy=proxy_url) if proxy_url
-                      else urllib.request.urlopen(req_acct, timeout=15))
-            with opened as resp_acct:
-                profile = json.loads(resp_acct.read().decode("utf-8"))
-                profile_data = profile.get("data") or {}
-                nickname = str(profile_data.get("nickname") or "")
-        except Exception: pass
-        explicit_product = str(info.get("product") or "").strip().lower()
-        warmup_opt = info.get("warmup_minutes")
-        explicit_warmup = isinstance(warmup_opt, int) and not isinstance(warmup_opt, bool)
-        if explicit_warmup:
-            warmup_minutes = max(0, min(int(warmup_opt), wb_settings.LOGIN_WARMUP_MINUTES_MAX))
-        else:
-            pool_dir = getattr(self, "dir", "")
-            warmup_minutes = (wb_settings.login_warmup_minutes(pool_dir)
-                              if pool_dir else 0)
-        acct_data = {
-            "uid": uid,
-            "nickname": nickname or uid[:8],
-            "domain": data.get("domain") or cfg["domain"],
-            "realm": realm,
-            "platform": info["platform"],
-            "accessToken": token,
-            "refreshToken": data.get("refreshToken") or "",
-            "expiresAt": normalize_epoch(data.get("expiresAt")) or jwt_exp(token),
-            "source": "oauth",
-            "enabled": True,
-            # Only the slot id is stored; copying its URL into the legacy
-            # "proxy" field would keep the account on it after the slot is
-            # removed/disabled.
-            "proxySlot": slot_id,
-        }
-        if login_device_token:
-            acct_data["deviceToken"] = login_device_token
-        if info.get("device_id"):
-            acct_data["deviceId"] = str(info["device_id"])
-        if warmup_minutes > 0:
-            acct_data["warmupUntil"] = time.time() + warmup_minutes * 60.0
-        elif explicit_warmup:
-            acct_data["warmupUntil"] = 0.0
-        if explicit_product in wb_identity.VALID_PRODUCTS:
-            acct_data["product"] = explicit_product
-        account = Account(acct_data)
-        reserved_slot = ""
-        if slot_id:
-            max_accounts = self._slot_max_accounts(slot_id)
-            if max_accounts > 0:
+            if time.time() - info["created"] > LOGIN_TTL_SECONDS:
+                with self._lock: self.logins.pop(state, None)
+                return {"status": "expired", "message": "login window expired - start again"}
+            realm = info.get("realm") or "intl"
+            proxy_url = info.get("proxy") or ""
+            cfg = get_realm_config(realm)
+            url = "%s%s?state=%s" % (cfg["chat_upstream"], AUTH_TOKEN_PATH, urllib.parse.quote(state))
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/plain, */*",
+                "X-Requested-With": "XMLHttpRequest",
+                "User-Agent": cfg["billing_ua"],
+                "Origin": cfg["origin"],
+                "Referer": cfg["origin"] + "/",
+            }
+            login_device_token = sanitize_header_value(
+                info.get("device_token") or self._login_device_token(realm)
+            )
+            if login_device_token:
+                headers["X-Device-Token"] = login_device_token
+            try:
+                payload = http_json(url, method="GET", headers=headers, timeout=30, retries=1,
+                                    proxy=proxy_url)
+            except Exception as exc:
+                return {"status": "pending", "message": "poll error: %s" % exc}
+            code = payload.get("code")
+            if code == LOGIN_PENDING:
+                return {"status": "pending", "message": payload.get("msg") or "waiting for browser login"}
+            if code != 0:
+                return {"status": "error", "message": "code=%s msg=%s" % (code, payload.get("msg"))}
+            data = payload.get("data") or {}
+            token = data.get("accessToken")
+            if not token:
+                return {"status": "pending", "message": "waiting for token"}
+            uid = jwt_uid(token)
+            slot_id = info.get("proxy_slot") or ""
+            if info.get("auto_slot"):
+                # Re-login of a bound account keeps its exit; the auto pick only
+                # served this login (add() keeps the existing slot when ours is "").
                 with self._lock:
-                    used = self._slot_used_locked(
-                        slot_id, exclude_uid=uid,
-                        extra_bound=extra_bound, ignore_login_state=state,
-                    )
-                    if used >= max_accounts:
-                        self.logins.pop(state, None)
-                        expected_relogin = str(info.get("relogin_uid") or "").strip()
-                        if expected_relogin and uid != expected_relogin:
-                            msg = (
-                                "proxy slot %s is full (%d/%d): relogin expected account %s, scanned %s"
-                                % (slot_id, used, max_accounts, expected_relogin[:8], uid[:8])
-                            )
-                        else:
-                            msg = "proxy slot %s is full (%d/%d)" % (slot_id, used, max_accounts)
-                        return {"status": "error", "code": "proxy_slot_full", "message": msg}
-                    reserved_slot = self._reserve_enable_slot_locked(slot_id, uid)
-        try:
-            self.add(account)
-        finally:
-            if reserved_slot:
-                with self._lock:
-                    self._release_enable_slot_locked(reserved_slot, uid)
-        if realm == "cn" and warmup_minutes <= 0 and not getattr(account, "account_banned", False):
-            try: account.checkin(trigger="account_add")
+                    existing = self.get(uid)
+                if existing is not None and existing.proxy_slot:
+                    slot_id = ""
+            nickname = ""
+            try:
+                acct_url = "%s%s?state=%s" % (cfg["chat_upstream"], LOGIN_ACCOUNT_PATH, urllib.parse.quote(state))
+                acct_headers = dict(headers)
+                acct_headers.pop("X-Device-Token", None)
+                acct_headers["Authorization"] = "Bearer " + token
+                req_acct = urllib.request.Request(acct_url, method="GET", headers=acct_headers)
+                # Direct logins keep the exact pre-slot path (plain urllib).
+                opened = (urlopen(req_acct, timeout=15, proxy=proxy_url) if proxy_url
+                          else urllib.request.urlopen(req_acct, timeout=15))
+                with opened as resp_acct:
+                    profile = json.loads(resp_acct.read().decode("utf-8"))
+                    profile_data = profile.get("data") or {}
+                    nickname = str(profile_data.get("nickname") or "")
             except Exception: pass
-        with self._lock: self.logins.pop(state, None)
-        result = {"status": "ok", "account": account.public()}
-        if login_device_token:
-            acct_data["deviceToken"] = login_device_token
-        if info.get("device_id"):
-            acct_data["deviceId"] = str(info["device_id"])
-        if warmup_minutes > 0:
-            result["warmupMinutes"] = warmup_minutes
-            result["warmupUntil"] = account.warmup_until
-        return result
+            explicit_product = str(info.get("product") or "").strip().lower()
+            warmup_opt = info.get("warmup_minutes")
+            explicit_warmup = isinstance(warmup_opt, int) and not isinstance(warmup_opt, bool)
+            if explicit_warmup:
+                warmup_minutes = max(0, min(int(warmup_opt), wb_settings.LOGIN_WARMUP_MINUTES_MAX))
+            else:
+                pool_dir = getattr(self, "dir", "")
+                warmup_minutes = (wb_settings.login_warmup_minutes(pool_dir)
+                                  if pool_dir else 0)
+            acct_data = {
+                "uid": uid,
+                "nickname": nickname or uid[:8],
+                "domain": data.get("domain") or cfg["domain"],
+                "realm": realm,
+                "platform": info["platform"],
+                "accessToken": token,
+                "refreshToken": data.get("refreshToken") or "",
+                "expiresAt": normalize_epoch(data.get("expiresAt")) or jwt_exp(token),
+                "source": "oauth",
+                "enabled": True,
+                # Only the slot id is stored; copying its URL into the legacy
+                # "proxy" field would keep the account on it after the slot is
+                # removed/disabled.
+                "proxySlot": slot_id,
+            }
+            if login_device_token:
+                acct_data["deviceToken"] = login_device_token
+            if info.get("device_id"):
+                acct_data["deviceId"] = str(info["device_id"])
+            if warmup_minutes > 0:
+                acct_data["warmupUntil"] = time.time() + warmup_minutes * 60.0
+            elif explicit_warmup:
+                acct_data["warmupUntil"] = 0.0
+            if explicit_product in wb_identity.VALID_PRODUCTS:
+                acct_data["product"] = explicit_product
+            account = Account(acct_data)
+            reserved_slot = ""
+            if slot_id:
+                max_accounts = self._slot_max_accounts(slot_id)
+                if max_accounts > 0:
+                    with self._lock:
+                        used = self._slot_used_locked(
+                            slot_id, exclude_uid=uid,
+                            extra_bound=extra_bound, ignore_login_state=state,
+                        )
+                        if used >= max_accounts:
+                            self.logins.pop(state, None)
+                            expected_relogin = str(info.get("relogin_uid") or "").strip()
+                            if expected_relogin and uid != expected_relogin:
+                                msg = (
+                                    "proxy slot %s is full (%d/%d): relogin expected account %s, scanned %s"
+                                    % (slot_id, used, max_accounts, expected_relogin[:8], uid[:8])
+                                )
+                            else:
+                                msg = "proxy slot %s is full (%d/%d)" % (slot_id, used, max_accounts)
+                            return {"status": "error", "code": "proxy_slot_full", "message": msg}
+                        reserved_slot = self._reserve_enable_slot_locked(slot_id, uid)
+            try:
+                self.add(account)
+            finally:
+                if reserved_slot:
+                    with self._lock:
+                        self._release_enable_slot_locked(reserved_slot, uid)
+                with self._lock:
+                    self.logins.pop(state, None)
+            if realm == "cn" and warmup_minutes <= 0 and not getattr(account, "account_banned", False):
+                try: account.checkin(trigger="account_add")
+                except Exception: pass
+            with self._lock: self.logins.pop(state, None)
+            if login_device_token:
+                acct_data["deviceToken"] = login_device_token
+            if info.get("device_id"):
+                acct_data["deviceId"] = str(info["device_id"])
+            result = {"status": "ok", "account": account.public()}
+            if warmup_minutes > 0:
+                result["warmupMinutes"] = warmup_minutes
+                result["warmupUntil"] = account.warmup_until
+            return result
+        finally:
+            with self._lock:
+                cur = self.logins.get(state)
+                if isinstance(cur, dict):
+                    cur["_poll_inflight"] = False
 
     def cancel_login(self, state):
         with self._lock: return self.logins.pop(state, None) is not None

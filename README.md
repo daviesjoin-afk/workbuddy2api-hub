@@ -207,6 +207,10 @@ python -X utf8 tests/run_all.py
 
 ---
 
+### Unreleased
+
+- **加固 OAuth 登录换 token 并发安全与 `X-Device-Token` 注入**：`poll_login` 增加按 `state` 的在途去重（同一登录请求未返回前，其它并发轮询直接返回「轮询中」，不再重复请求上游 `auth/token`），`auth/token` 请求显式传 `retries=1` 禁止 `http_json` 在超时后内部自动重发，并在账号入池后、执行慢签到前立即消费 `logins` 状态，杜绝重复消费 OAuth `state` 导致 refresh token 被作废；按号目录模式缺少 `default.txt` 时，`_login_device_token` 回退选取同目录内优先匹配默认登录产品画像、30 分钟内更新的有效 `<uid>.txt` Token（`default.txt`、环境变量覆盖优先级不变，运行期按号严格取文件规则不变），避免 CN 新会话登录时完全无 `X-Device-Token` 裸建；前端 `pollLogin` 增加与 `getJSON` 60 秒 `GETJSON_STALE_MS` 对齐的在途窗口去重（含代际标记清理校验，保留挂死超时换发能力）与请求期间 `loginState` 变更后的过期响应忽略保护；回归测试补充于 `tests/_test_device_token_and_compat.py`。
+
 ### v2.9.4
 
 - **账号表表头多选筛选（WPS / Excel 风格）**：WorkBuddy（`档位 / 标签 / 调用 / 状态 / 任务 / 活动 / 出口`）、CodeArts（`状态 / 出口 / 签到`）与小浣熊（`标签 / 状态 / 活动 / 出口`）三张账号表支持表头漏斗多选筛选（列内 OR、跨列 AND、联动计数、保留 0 命中已选项、搜索/全选/反选/清空/仅选），点击漏斗不触发排序，状态与 `th.textContent` 保持干净；新增 `tests/_test_account_col_filter.js`。

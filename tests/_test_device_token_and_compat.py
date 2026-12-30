@@ -526,6 +526,208 @@ class LoginAndCompatV290Tests(unittest.TestCase):
             self.assertEqual(errors[0][1].get("outcome"), "upstream_aborted")
 
 
+
+class LoginTokenExchangeSafetyTests(unittest.TestCase):
+    """OAuth login DeviceToken fallback, single-flight/no-retry exchange and UI dedup."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="login-safety-")
+        self.directory = self.temp.name
+        clear_device_token_cache()
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(clear_device_token_cache)
+
+    def test_directory_fallback_without_default_txt_and_precedence(self):
+        import io
+        tok_dir = os.path.join(self.directory, "device-tokens")
+        os.makedirs(tok_dir, exist_ok=True)
+        acct_tok = "v3:" + "a" * 90
+        def_tok = "v3:" + "b" * 95
+        with open(os.path.join(tok_dir, "u-holder.txt"), "w", encoding="utf-8") as fh:
+            fh.write(acct_tok + "\n")
+        wb_settings.set_upstream_config(self.directory, {"device_token_file": tok_dir})
+        pool = wb_accounts.AccountPool(self.directory)
+        pool.add(wb_accounts.Account({
+            "uid": "u-holder", "realm": "cn", "product": "vscode",
+            "accessToken": "header.payload.sig", "enabled": True,
+        }))
+        self.assertEqual(pool._login_device_token("cn"), acct_tok)
+
+        calls = []
+        def fake_http_json(url, data=None, method="GET", headers=None, timeout=30, retries=1, log=None, proxy=""):
+            calls.append((url, dict(headers or {}), retries))
+            if "auth/state" in url:
+                return {"code": 0, "data": {"state": "st-fb-1", "authUrl": "https://example.invalid/auth"}}
+            return {"code": 0, "data": {"accessToken": "at-fb", "refreshToken": "rt-fb", "domain": "copilot.tencent.com"}}
+
+        class _Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        with mock.patch.object(wb_accounts, "http_json", side_effect=fake_http_json), \
+             mock.patch.object(wb_accounts, "urlopen", side_effect=lambda *a, **k: _Resp(b'{"code":0,"data":{}}')), \
+             mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: _Resp(b'{"code":0,"data":{}}')), \
+             mock.patch.object(wb_accounts, "jwt_uid", return_value="u-fb-new"), \
+             mock.patch.object(wb_accounts, "jwt_exp", return_value=0), \
+             mock.patch.object(wb_accounts.Account, "checkin"):
+            pool._start_login("cn", "CLI", "", "", False)
+            res = pool.poll_login("st-fb-1")
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(calls[0][1].get("X-Device-Token"), acct_tok)
+        self.assertEqual(calls[1][1].get("X-Device-Token"), acct_tok)
+        self.assertEqual(pool.get("u-fb-new").device_token, acct_tok)
+
+        with open(os.path.join(tok_dir, "default.txt"), "w", encoding="utf-8") as fh:
+            fh.write(def_tok + "\n")
+        clear_device_token_cache()
+        self.assertEqual(pool._login_device_token("cn"), def_tok)
+
+    def test_stale_files_ignored_by_directory_fallback(self):
+        tok_dir = os.path.join(self.directory, "device-tokens")
+        os.makedirs(tok_dir, exist_ok=True)
+        stale = os.path.join(tok_dir, "u-stale.txt")
+        with open(stale, "w", encoding="utf-8") as fh:
+            fh.write("v3:" + "c" * 90 + "\n")
+        old_ts = __import__("time").time() - 7200
+        os.utime(stale, (old_ts, old_ts))
+        wb_settings.set_upstream_config(self.directory, {"device_token_file": tok_dir})
+        pool = wb_accounts.AccountPool(self.directory)
+        self.assertEqual(pool._login_device_token("cn"), "")
+
+    def test_poll_login_single_flight_and_retries_one(self):
+        import io, threading, time
+        pool = wb_accounts.AccountPool(self.directory)
+        state = "st-concurrent-safety"
+        pool.logins[state] = {
+            "created": time.time(), "platform": "CLI", "realm": "cn",
+            "proxy_slot": "", "proxy": "", "auto_slot": False,
+            "device_token": "v3:" + "d" * 80, "device_id": "",
+        }
+        entered = threading.Event()
+        release = threading.Event()
+        http_calls = []
+        retries_seen = []
+        obs = {}
+
+        def fake_http_json(url, data=None, method="GET", headers=None, timeout=30, retries=None, log=None, proxy=""):
+            http_calls.append(url)
+            retries_seen.append(retries)
+            entered.set()
+            if not release.wait(timeout=5):
+                raise AssertionError("test timed out waiting to release http_json")
+            return {"code": 0, "data": {"accessToken": "at-c", "refreshToken": "rt-c", "domain": "copilot.tencent.com"}}
+
+        class _Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        def fake_checkin(_self=None, trigger=None):
+            obs["popped_before_checkin"] = state not in pool.logins
+            obs["reentrant"] = pool.poll_login(state)
+
+        out = []
+        t = threading.Thread(target=lambda: out.append(pool.poll_login(state)))
+        with mock.patch.object(wb_accounts, "http_json", side_effect=fake_http_json), \
+             mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: _Resp(b'{"code":0,"data":{}}')), \
+             mock.patch.object(wb_accounts, "jwt_uid", return_value="u-conc-safety"), \
+             mock.patch.object(wb_accounts, "jwt_exp", return_value=0), \
+             mock.patch.object(wb_accounts.Account, "checkin", fake_checkin):
+            t.start()
+            self.assertTrue(entered.wait(timeout=5))
+            overlap = pool.poll_login(state)
+            self.assertEqual(overlap["status"], "pending")
+            self.assertEqual(len(http_calls), 1, "overlapping poll must not hit auth/token twice")
+            release.set()
+            t.join(timeout=5)
+
+        self.assertFalse(t.is_alive())
+        self.assertEqual(len(http_calls), 1)
+        self.assertEqual(retries_seen, [1], "auth/token exchange must pass retries=1 to http_json")
+        self.assertEqual(out[0]["status"], "ok")
+        self.assertTrue(obs["popped_before_checkin"])
+        self.assertEqual(obs["reentrant"]["status"], "unknown")
+        self.assertEqual(pool.poll_login(state)["status"], "unknown")
+        self.assertEqual(len(http_calls), 1)
+
+    def test_frontend_poll_login_window_dedup_and_stale_guard(self):
+        import shutil, subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        html_path = os.path.join(REPO_ROOT, "frontend", "dashboard.html")
+        js = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+const start = html.indexOf('async function pollLogin(){');
+const end = html.indexOf('const initialGatewayRealm', start);
+assert.ok(start > 0 && end > start, 'pollLogin slice markers must exist');
+const source = html.slice(start, end);
+const deferred = [];
+const calls = [];
+const els = {};
+let fakeNow = 10000;
+const ctx = {
+  Date: { now: () => fakeNow },
+  document: { getElementById: id => (els[id] = els[id] || { className: '', textContent: '' }) },
+  getJSON: url => new Promise((resolve, reject) => { calls.push(url); deferred.push({ resolve, reject }); }),
+  loadAccounts: async () => {},
+  closeLogin: () => {},
+  offerCnTasksAfterImport: async () => {},
+  taskActive: () => false,
+  setTimeout: () => {},
+  clearInterval: () => {},
+  encodeURIComponent,
+  console,
+};
+vm.createContext(ctx);
+vm.runInContext('let loginState = "s1"; let loginTimer = 99;\n' + source +
+  '\nglobalThis.api = { pollLogin, get: () => loginState, set: s => { loginState = s; }, getTimer: () => loginTimer };', ctx);
+(async () => {
+  const api = ctx.api;
+  // 1. In-flight window dedup, released on settle.
+  const a1 = api.pollLogin();
+  const a2 = api.pollLogin();
+  assert.strictEqual(calls.length, 1, 'second poll within in-flight window must be skipped');
+  deferred[0].resolve({ status: 'pending', message: 'wait' });
+  await Promise.all([a1, a2]);
+  assert.strictEqual(api.pollLogin._since, 0, 'in-flight marker must clear after normal settle');
+
+  // 2. Stale response must not clobber newer loginState or clear active loginTimer.
+  api.set('s2');
+  const b1 = api.pollLogin();
+  assert.strictEqual(calls.length, 2);
+  api.set('s3');
+  deferred[1].resolve({ status: 'ok', message: 'done', account: { uid: 'u-old', realm: 'cn' } });
+  await b1;
+  assert.strictEqual(api.get(), 's3', 'stale response must not clobber newer loginState');
+  assert.strictEqual(api.getTimer(), 99, 'stale response must not clear active login timer');
+  assert.strictEqual(api.pollLogin._since, 0);
+
+  // 3. Hang recovery after 60s window + ownership check on cleanup.
+  fakeNow = 20000;
+  const c1 = api.pollLogin();
+  assert.strictEqual(calls.length, 3);
+  fakeNow = 20000 + 30000;
+  const cMid = api.pollLogin();
+  assert.strictEqual(calls.length, 3, 'still within 60s window: must not start another poll');
+  fakeNow = 20000 + 61000;
+  const c2 = api.pollLogin();
+  assert.strictEqual(calls.length, 4, 'after 60s stall window must allow replacement poll');
+  deferred[2].resolve({ status: 'pending', message: 'late-old' });
+  await Promise.all([c1, cMid]);
+  assert.strictEqual(api.pollLogin._since, fakeNow, 'late old cleanup must not erase newer generation marker');
+  deferred[3].resolve({ status: 'pending', message: 'fresh' });
+  await c2;
+  assert.strictEqual(api.pollLogin._since, 0, 'newer poll settles and clears its own marker');
+  console.log('pollLogin window/stale/stall-recovery assertions passed');
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run([node, "-e", js, html_path], capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
 class DeviceTokenV291Tests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="v291-devtok-")

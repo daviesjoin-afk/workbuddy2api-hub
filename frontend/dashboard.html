@@ -17772,8 +17772,15 @@ async function copyLoginLink(){
 
 async function pollLogin(){
   if(!loginState) return;
+  const nowMs = Date.now();
+  // 与 getJSON 的 GETJSON_STALE_MS（60s）对齐：在飞窗口内不重复挂接轮询续体，
+  // 超过 60s 未落定则允许换发新轮询，避免布尔锁在请求挂死时永久卡住登录检测。
+  if(pollLogin._since && nowMs - pollLogin._since < 60000) return;
+  pollLogin._since = nowMs;
+  const stateAtStart = loginState;
   try{
-    const r = await getJSON("/accounts/login/poll?state=" + encodeURIComponent(loginState));
+    const r = await getJSON("/accounts/login/poll?state=" + encodeURIComponent(stateAtStart));
+    if(stateAtStart !== loginState) return;
     const s3 = document.getElementById("step3");
     const statusBox = document.getElementById("loginStatus");
     if(s3) s3.className = "step active";
@@ -17797,7 +17804,10 @@ async function pollLogin(){
     }else if(r.status === "error" || r.status === "expired" || r.status === "unknown"){
       if(loginTimer){ clearInterval(loginTimer); loginTimer = null; }
     }
-  }catch(e){}
+  }catch(e){}finally{
+    // 只清理自己这一代标记，不覆盖超时换发的新轮询登记
+    if(pollLogin._since === nowMs) pollLogin._since = 0;
+  }
 }
 
 
