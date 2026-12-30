@@ -1482,7 +1482,7 @@ class RaccoonPool(object):
             for i, acct in enumerate(accounts):
                 if acct.uid == pinned_uid:
                     prev_idx = i
-                    if _usable(acct):
+                    if _usable(acct) and acct.has_model(model):
                         if acct.active_concurrent < self._eff_max_concurrent(acct, slow):
                             return acct
                         return None

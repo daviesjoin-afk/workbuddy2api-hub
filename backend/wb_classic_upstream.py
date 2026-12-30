@@ -354,6 +354,8 @@ def _open_upstream(payload, session_key, realm, prebuilt_body, allow_product_swi
     slow_limit = int(slow_cfg.get("max_concurrent") or 1)
     slow_single_conn = bool(slow_active and slow_cfg.get("single_connection"))
     slow_prefer_expiring = bool(slow_active and slow_cfg.get("prefer_expiring"))
+    # One bounded deadline for this request, even when a wait has to re-pick.
+    slow_wait_deadline = None
 
     def _effective_account_limit():
         global_lim = wb_settings.account_max_concurrent(app.ACCOUNTS_DIR)
@@ -366,7 +368,7 @@ def _open_upstream(payload, session_key, realm, prebuilt_body, allow_product_swi
 
         即使不限额也追踪在途请求，确保运行中调低上限时计数准确。
         """
-        nonlocal busy, revocation_held_remaining
+        nonlocal busy, revocation_held_remaining, slow_wait_deadline
         eff_limit = _effective_account_limit()
         while True:
             exclude = tried | busy | guard_denied | revocation_held
@@ -396,20 +398,27 @@ def _open_upstream(payload, session_key, realm, prebuilt_body, allow_product_swi
             if slow_active:
                 got = app.account_slot_acquire(
                     candidate, limit=eff_limit, track_unlimited=True)
-                waited = 0.0
                 switch_now = False
-                while not got and waited < app.ACCOUNT_SLOT_WAIT_MAX:
-                    time.sleep(0.05)
-                    waited += 0.05
+                if not got:
+                    if slow_wait_deadline is None:
+                        budget = max(0.0, float(app.CHAT_SLOT_WAIT_SECONDS))
+                        slow_wait_deadline = time.monotonic() + budget
                     if not candidate.ready(model=model):
                         switch_now = True
-                        break
-                    got = app.account_slot_acquire(
-                        candidate, limit=eff_limit, track_unlimited=True)
+                    while not got and not switch_now:
+                        remaining = slow_wait_deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        time.sleep(min(0.05, remaining))
+                        if not candidate.ready(model=model):
+                            switch_now = True
+                            break
+                        got = app.account_slot_acquire(
+                            candidate, limit=eff_limit, track_unlimited=True)
                 if got:
                     return candidate
                 if switch_now:
-                    # The locked account hit a limit while in flight: re-pick next.
+                    # The locked account stopped being ready while waiting: re-pick next.
                     continue
                 busy.add(candidate.uid)
                 return None

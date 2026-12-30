@@ -14,7 +14,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 import wb_accounts
 import wb_codearts
+import wb_go_outbound
 import wb_management_settings
+import wb_proxy
 import wb_raccoon
 import wb_settings
 import wb_upstream_pool
@@ -225,6 +227,63 @@ class SlowModePoolTests(unittest.TestCase):
             r1.cool_until = 0
             self.assertEqual(rc.pick("m1").uid, "r2")
 
+    def test_codearts_and_raccoon_slow_mode_honor_locked_model_capability(self):
+        with tempfile.TemporaryDirectory(prefix="wb-slow-prov-model-") as d:
+            wb_settings.set_slow_mode(d, {
+                "enabled": True,
+                "realms": ["codearts", "raccoon"],
+                "max_concurrent": 1,
+                "single_connection": True,
+            })
+
+            ca = wb_codearts.CodeArtsPool(d, dict(wb_codearts.DEFAULTS))
+            c1 = wb_codearts.CodeArtsAccount(
+                {"user_id": "c1", "access_token": "t1",
+                 "expires_at": time.time() + 3600}, ca)
+            c2 = wb_codearts.CodeArtsAccount(
+                {"user_id": "c2", "access_token": "t2",
+                 "expires_at": time.time() + 3600}, ca)
+            c1.models = [{"id": "m1"}]
+            c2.models = [{"id": "m2"}]
+            ca.accounts = [c1, c2]
+
+            self.assertEqual(ca.pick("m1").uid, "c1")
+            self.assertEqual(ca.pick("m2").uid, "c2")
+            self.assertEqual(ca.pick("m2").uid, "c2")
+            # A healthy account recovering later must not steal the lock back.
+            c1.cool_until = time.time() + 60
+            c1.cool_until = 0
+            self.assertEqual(ca.pick("m2").uid, "c2")
+            # Missing catalogue keeps the permissive fallback used by has_model().
+            catalogless_ca = wb_codearts.CodeArtsAccount(
+                {"user_id": "ca-empty", "access_token": "t3",
+                 "expires_at": time.time() + 3600}, ca)
+            self.assertEqual(catalogless_ca.models, [])
+            self.assertTrue(catalogless_ca.has_model("m2"))
+
+            rc = wb_raccoon.RaccoonPool(d, dict(wb_raccoon.DEFAULTS))
+            r1 = wb_raccoon.RaccoonAccount(
+                {"uid": "r1", "access_token": "t1",
+                 "expires_at": time.time() + 3600}, rc)
+            r2 = wb_raccoon.RaccoonAccount(
+                {"uid": "r2", "access_token": "t2",
+                 "expires_at": time.time() + 3600}, rc)
+            r1.models = [{"id": "m1"}]
+            r2.models = [{"id": "m2"}]
+            rc.accounts = [r1, r2]
+
+            self.assertEqual(rc.pick("m1").uid, "r1")
+            self.assertEqual(rc.pick("m2").uid, "r2")
+            self.assertEqual(rc.pick("m2").uid, "r2")
+            r1.cool_until = time.time() + 60
+            r1.cool_until = 0
+            self.assertEqual(rc.pick("m2").uid, "r2")
+            catalogless_rc = wb_raccoon.RaccoonAccount(
+                {"uid": "raccoon-empty", "access_token": "t3",
+                 "expires_at": time.time() + 3600}, rc)
+            self.assertEqual(catalogless_rc.models, [])
+            self.assertTrue(catalogless_rc.has_model("m2"))
+
     def test_codearts_and_raccoon_custom_max_concurrent(self):
         with tempfile.TemporaryDirectory(prefix="wb-slow-custom-") as d:
             wb_settings.set_slow_mode(d, {
@@ -269,6 +328,260 @@ class SlowModePoolTests(unittest.TestCase):
             self.assertEqual(rc.pick("m1").uid, "r1")
             rc.release(r1)
             rc.release(r1)
+
+
+class _SlowModeResponse(object):
+    def __init__(self):
+        self.closed = 0
+
+    @property
+    def fp(self):
+        class Sock(object):
+            def settimeout(self, _value):
+                pass
+
+        class Raw(object):
+            _sock = Sock()
+
+        class Fp(object):
+            raw = Raw()
+
+        return Fp()
+
+    def close(self):
+        self.closed += 1
+
+
+class _SlowModePool(object):
+    def __init__(self, accounts):
+        self.accounts = list(accounts)
+        self.picked = threading.Event()
+        self.pick_results = []
+        self.pick_calls = []
+        self.affinity = type("Affinity", (), {
+            "bind": lambda self, key, uid: None,
+            "unbind": lambda self, key: None,
+            "demote": lambda self, key, uid=None: None,
+        })()
+
+    def count_ready(self, realm=None, model=None, allowed=None, refresh=True):
+        return sum(1 for a in self.accounts
+                   if a.realm == realm and a.ready(model=model))
+
+    def pick_slow_mode(self, realm=None, exclude=None, model=None, allowed=None,
+                       scope=None, prefer_expiring=False):
+        excluded = set(exclude or ())
+        self.pick_calls.append((realm, excluded, model))
+        chosen = None
+        for account in self.accounts:
+            if (account.realm == realm and account.uid not in excluded
+                    and (allowed is None or account.uid in allowed)
+                    and account.ready(model=model)):
+                chosen = account
+                break
+        self.pick_results.append(chosen.uid if chosen is not None else None)
+        self.picked.set()
+        return chosen
+
+    def list_public(self):
+        return []
+
+    def apply_daily_token_limit(self, *args, **kwargs):
+        return {}
+
+    def apply_daily_credit_limit(self, *args, **kwargs):
+        return {}
+
+    def apply_model_daily_token_limit(self, *args, **kwargs):
+        return {}
+
+    def apply_reserve_credits(self, *args, **kwargs):
+        return {}
+
+    def apply_remaining_weights(self, weights=None):
+        return weights or {}
+
+
+class SlowModeClassicQueueTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="wb-slow-open-")
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = self._tmp.name
+        os.makedirs(os.path.join(self.dir, "accounts"), exist_ok=True)
+
+        saved = {
+            "ACCOUNTS_DIR": wb_proxy.ACCOUNTS_DIR,
+            "POOL": wb_proxy.POOL,
+            "TEXTS": wb_proxy.TEXTS,
+            "MEDIAS": wb_proxy.MEDIAS,
+            "ACCOUNT_SLOT_WAIT_MAX": wb_proxy.ACCOUNT_SLOT_WAIT_MAX,
+            "CHAT_SLOT_WAIT_SECONDS": wb_proxy.CHAT_SLOT_WAIT_SECONDS,
+            "urlopen": wb_accounts.urlopen,
+            "go_control": wb_go_outbound._control,
+        }
+
+        def restore():
+            wb_proxy.ACCOUNTS_DIR = saved["ACCOUNTS_DIR"]
+            wb_proxy.POOL = saved["POOL"]
+            wb_proxy.TEXTS = saved["TEXTS"]
+            wb_proxy.MEDIAS = saved["MEDIAS"]
+            wb_proxy.ACCOUNT_SLOT_WAIT_MAX = saved["ACCOUNT_SLOT_WAIT_MAX"]
+            wb_proxy.CHAT_SLOT_WAIT_SECONDS = saved["CHAT_SLOT_WAIT_SECONDS"]
+            wb_accounts.urlopen = saved["urlopen"]
+            wb_go_outbound._control = saved["go_control"]
+            wb_proxy._ACCOUNT_INFLIGHT.clear()
+
+        self.addCleanup(restore)
+        wb_proxy.ACCOUNTS_DIR = self.dir
+        wb_proxy._ACCOUNT_INFLIGHT.clear()
+        wb_go_outbound._control = None
+        wb_settings.set_slow_mode(self.dir, {
+            "enabled": True,
+            "realms": ["intl"],
+            "max_concurrent": 1,
+            "single_connection": True,
+        })
+        wb_settings.set_account_max_concurrent(self.dir, 1)
+
+        self.a1 = wb_accounts.Account({
+            "uid": "a1",
+            "realm": "intl",
+            "accessToken": "tok-a1",
+            "expiresAt": time.time() + 3600,
+        }, os.path.join(self.dir, "a1.json"))
+        self.a2 = wb_accounts.Account({
+            "uid": "a2",
+            "realm": "intl",
+            "accessToken": "tok-a2",
+            "expiresAt": time.time() + 3600,
+        }, os.path.join(self.dir, "a2.json"))
+        self.pool = _SlowModePool([self.a1, self.a2])
+        wb_proxy.POOL = self.pool
+        wb_proxy.TEXTS = None
+        wb_proxy.MEDIAS = None
+        self.upstream_calls = []
+
+        def fake_urlopen(req, timeout=30, proxy="", **kwargs):
+            self.upstream_calls.append({
+                "url": req.full_url,
+                "kwargs": dict(kwargs),
+            })
+            return _SlowModeResponse()
+
+        wb_accounts.urlopen = fake_urlopen
+
+    def _request(self):
+        return wb_proxy.open_upstream(
+            {"model": "deepseek-v4.1-flash",
+             "messages": [{"role": "user", "content": "hi"}]},
+            target_realm="intl")
+
+    def test_slow_mode_waits_for_locked_slot_without_switching_account(self):
+        wb_proxy.ACCOUNT_SLOT_WAIT_MAX = 0.05
+        wb_proxy.CHAT_SLOT_WAIT_SECONDS = 1.0
+        self.assertTrue(wb_proxy.account_slot_acquire(
+            self.a1, limit=1, track_unlimited=True))
+        held = [True]
+        result = {}
+
+        def worker():
+            try:
+                result["value"] = self._request()
+            except BaseException as exc:
+                result["error"] = exc
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        response = None
+        try:
+            self.assertTrue(self.pool.picked.wait(1.0))
+            time.sleep(wb_proxy.ACCOUNT_SLOT_WAIT_MAX + 0.08)
+            self.assertTrue(thread.is_alive(),
+                            "慢速请求应在旧等待预算之后继续排队")
+            wb_proxy.account_slot_release(self.a1)
+            held[0] = False
+            thread.join(2.0)
+            self.assertFalse(thread.is_alive())
+            self.assertNotIn("error", result)
+            response, account, _effort = result["value"]
+            self.assertEqual(account.uid, "a1")
+            self.assertEqual(response._wb_account_uid, "a1")
+            self.assertEqual(len(self.upstream_calls), 1)
+            self.assertEqual(self.pool.pick_results, ["a1"])
+            self.assertTrue(all("a1" not in excluded
+                                for _realm, excluded, _model
+                                in self.pool.pick_calls))
+            self.assertEqual(wb_proxy.account_inflight_snapshot(), {"a1": 1})
+        finally:
+            if held[0]:
+                wb_proxy.account_slot_release(self.a1)
+            if response is not None:
+                response.close()
+            if thread.is_alive():
+                thread.join(2.0)
+        self.assertEqual(wb_proxy.account_inflight_snapshot(), {})
+
+    def test_slow_mode_wait_uses_chat_budget_then_reports_pool_busy(self):
+        wb_proxy.ACCOUNT_SLOT_WAIT_MAX = 0.03
+        wb_proxy.CHAT_SLOT_WAIT_SECONDS = 0.18
+        self.assertTrue(wb_proxy.account_slot_acquire(
+            self.a1, limit=1, track_unlimited=True))
+        try:
+            started = time.monotonic()
+            with self.assertRaises(wb_proxy.RateLimited) as caught:
+                self._request()
+            elapsed = time.monotonic() - started
+            self.assertGreaterEqual(
+                elapsed, 0.12,
+                "应使用 CHAT_SLOT_WAIT_SECONDS 而非旧等待预算")
+            self.assertEqual(caught.exception.error_code, "pool_busy")
+            self.assertEqual(caught.exception.wait, 5)
+            self.assertEqual(self.upstream_calls, [])
+            self.assertEqual(self.pool.pick_results, ["a1"])
+            self.assertEqual(wb_proxy.account_inflight_snapshot(), {"a1": 1})
+        finally:
+            wb_proxy.account_slot_release(self.a1)
+        self.assertEqual(wb_proxy.account_inflight_snapshot(), {})
+
+    def test_slow_mode_wait_repicks_when_locked_account_becomes_unready(self):
+        wb_proxy.ACCOUNT_SLOT_WAIT_MAX = 0.05
+        wb_proxy.CHAT_SLOT_WAIT_SECONDS = 1.0
+        self.assertTrue(wb_proxy.account_slot_acquire(
+            self.a1, limit=1, track_unlimited=True))
+        held = [True]
+        result = {}
+
+        def worker():
+            try:
+                result["value"] = self._request()
+            except BaseException as exc:
+                result["error"] = exc
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        response = None
+        try:
+            self.assertTrue(self.pool.picked.wait(1.0))
+            self.a1.enabled = False
+            thread.join(1.0)
+            self.assertFalse(thread.is_alive(),
+                             "锁定账号失效后应立即重选，而不是等满预算")
+            self.assertNotIn("error", result)
+            response, account, _effort = result["value"]
+            self.assertEqual(account.uid, "a2")
+            self.assertEqual(response._wb_account_uid, "a2")
+            self.assertEqual(self.pool.pick_results, ["a1", "a2"])
+            self.assertEqual(len(self.upstream_calls), 1)
+            self.assertEqual(wb_proxy.account_inflight_snapshot(),
+                             {"a1": 1, "a2": 1})
+        finally:
+            if held[0]:
+                wb_proxy.account_slot_release(self.a1)
+            if response is not None:
+                response.close()
+            if thread.is_alive():
+                thread.join(2.0)
+        self.assertEqual(wb_proxy.account_inflight_snapshot(), {})
 
 
 class SlowModeSingleConnectionTests(unittest.TestCase):

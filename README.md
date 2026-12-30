@@ -207,6 +207,10 @@ python -X utf8 tests/run_all.py
 
 ---
 
+### Unreleased
+
+- **慢速模式排队与模型能力修复（Python）**：经典内核在慢速模式下按 `WB_CHAT_SLOT_WAIT`（默认 30 秒）等待锁定账号并在账号失去可用性时立即重选，超时仍返回 `pool_busy`；CodeArts 与小浣熊的慢速锁定会校验当前模型能力，并在无模型目录时保留 `has_model()` 的宽容语义。 / **Slow-mode queue and model-capability fixes (Python)**: Classic Slow Mode now waits for its locked account up to `WB_CHAT_SLOT_WAIT` (30 seconds by default), repicks immediately if that account becomes unavailable, and still returns `pool_busy` on timeout; CodeArts and Raccoon Slow Mode now verify the locked account's model capability while preserving `has_model()`'s permissive behavior when no catalogue is present (`tests/_test_slow_mode.py`).
+
 ### v2.9.6
 
 - **慢速模式 + 临期账号优先（Python + Go + 面板 UI）**：新增 `slow_mode` 设置，支持按渠道（`cn` / `intl` / `codearts` / `raccoon`）锁定单健康账号、单连接、并发上限 `≤ 2`，繁忙时排队等待不拉起第二个号（且不阻塞其他渠道）；仅在当前账号触发限流/冷却/额度耗尽/401/不可用时才顺延切换；可选 `prefer_expiring`（选号/切号优先积分最早到期账号）；新增 `tests/_test_slow_mode.py`、`tests/_test_slow_mode_ui.js` 与 Go `slow_mode_test.go`。
