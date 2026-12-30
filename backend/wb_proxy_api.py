@@ -713,14 +713,26 @@ class ProxyApiRefresher:
                     raise ProxyApiError("代理提取接口返回了无效地址")
             except Exception as exc:
                 err_msg = _sanitize_snippet(str(exc), 300)
+                updated = wb_settings.update_proxy_slot(
+                    self.accounts_dir,
+                    slot_id,
+                    {"api_error": err_msg},
+                    expected_url=slot.get("url") or "",
+                    expected_api_url=api_url,
+                )
+                if updated is None:
+                    return {
+                        "ok": False,
+                        "id": slot_id,
+                        "error": "slot configuration changed during refresh",
+                        "skipped": True,
+                        "slot": None,
+                    }
                 with self._locks_guard:
                     st = self._fail_state.get(slot_id) or {"fails": 0, "next_at": 0.0}
                     fails = int(st.get("fails", 0)) + 1
                     wait = _BACKOFF_SCHEDULE[min(fails - 1, len(_BACKOFF_SCHEDULE) - 1)]
                     self._fail_state[slot_id] = {"fails": fails, "next_at": time.time() + wait}
-                updated = wb_settings.update_proxy_slot(
-                    self.accounts_dir, slot_id, {"api_error": err_msg}
-                )
                 self._log(
                     "%s 刷新失败 (%s): %s | api=%s"
                     % (slot_id, reason, err_msg, redact_proxy_api_url(api_url))
@@ -750,7 +762,8 @@ class ProxyApiRefresher:
                 "api_expires_at": api_expires_at,
                 "api_error": "",
             }
-            if new_url != slot.get("url"):
+            url_changed = new_url != slot.get("url")
+            if url_changed:
                 fields.update({
                     "ip": "",
                     "country": "",
@@ -759,6 +772,10 @@ class ProxyApiRefresher:
                     "isp": "",
                     "asn": "",
                     "probed_at": 0,
+                    "health_status": "",
+                    "health_fails": 0,
+                    "health_checked_at": 0,
+                    "health_error": "",
                 })
             reply = {
                 "ok": True,
@@ -768,10 +785,26 @@ class ProxyApiRefresher:
                 "api_expires_at": api_expires_at,
             }
             if probe and callable(self._prober):
-                probe_res = self._prober(new_url)
-                if probe_res and probe_res.get("ok"):
+                try:
+                    probe_res = self._prober(new_url)
+                except Exception as exc:
+                    probe_res = {
+                        "ok": False,
+                        "error": _sanitize_snippet(str(exc), 200),
+                    }
+                if not isinstance(probe_res, dict):
+                    probe_res = {"ok": bool(probe_res)}
+                probe_ok = bool(probe_res.get("ok"))
+                probe_ts = int(time.time())
+                if probe_ok:
                     fields["ip"] = probe_res.get("exit_ip", "")
-                    fields["probed_at"] = int(time.time())
+                    fields["probed_at"] = probe_ts
+                    fields.update({
+                        "health_status": "healthy",
+                        "health_fails": 0,
+                        "health_checked_at": probe_ts,
+                        "health_error": "",
+                    })
                     if probe_res.get("intel_ok"):
                         fields.update({
                             "country": probe_res.get("country", ""),
@@ -780,12 +813,40 @@ class ProxyApiRefresher:
                             "isp": probe_res.get("isp", ""),
                             "asn": probe_res.get("asn", ""),
                         })
+                else:
+                    try:
+                        prev_fails = (0 if url_changed
+                                      else max(0, int(slot.get("health_fails") or 0)))
+                    except (TypeError, ValueError):
+                        prev_fails = 0
+                    fields.update({
+                        "health_status": "unhealthy",
+                        "health_fails": prev_fails + 1,
+                        "health_checked_at": probe_ts,
+                        "health_error": str(
+                            probe_res.get("error") or "probe failed"
+                        ).strip()[:200],
+                    })
                 for k in ("exit_ip", "latency_ms", "error", "intel_ok", "country", "country_code", "ip_type", "isp", "asn"):
                     if probe_res and k in probe_res:
                         reply[k] = probe_res[k]
-                reply["probe_ok"] = bool(probe_res and probe_res.get("ok"))
+                reply["probe_ok"] = probe_ok
 
-            updated = wb_settings.update_proxy_slot(self.accounts_dir, slot_id, fields)
+            updated = wb_settings.update_proxy_slot(
+                self.accounts_dir,
+                slot_id,
+                fields,
+                expected_url=slot.get("url") or "",
+                expected_api_url=api_url,
+            )
+            if updated is None:
+                return {
+                    "ok": False,
+                    "id": slot_id,
+                    "error": "slot configuration changed during refresh",
+                    "skipped": True,
+                    "slot": None,
+                }
             self._apply_slots_to_pools()
             self._log(
                 "%s 已提取新代理 (%s): %s"

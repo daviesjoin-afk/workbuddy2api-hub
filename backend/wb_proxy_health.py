@@ -92,16 +92,36 @@ class ProxyHealthChecker:
                 })
         else:
             fails = max(0, int(slot.get("health_fails") or 0)) + 1
-            new_status = "unhealthy" if fails >= threshold else (old_status or "healthy")
-            if new_status == "healthy" and fails >= threshold:
-                new_status = "unhealthy"
+            new_status = "unhealthy" if fails >= threshold else old_status
             fields = {
                 "health_status": new_status,
                 "health_fails": fails,
                 "health_checked_at": now,
                 "health_error": str(error or "probe failed").strip()[:200],
             }
-        updated = wb_settings.update_proxy_slot(self.accounts_dir, slot["id"], fields)
+        expected_url = str(slot.get("url") or "").strip()
+        updated = wb_settings.update_proxy_slot(
+            self.accounts_dir,
+            slot["id"],
+            fields,
+            expected_url=expected_url,
+        )
+        if updated is None:
+            self._log(
+                "%s 探活期间 URL 已变化，丢弃旧出口结果" % slot["id"]
+            )
+            return {
+                "id": slot["id"],
+                "ok": False,
+                "exit_ip": "",
+                "error": "slot URL changed during probe",
+                "health_status": old_status,
+                "health_fails": max(0, int(slot.get("health_fails") or 0)),
+                "health_checked_at": max(0, int(slot.get("health_checked_at") or 0)),
+                "changed": False,
+                "skipped": True,
+                "slot": None,
+            }
         changed = (new_status != old_status)
         if changed:
             self._log(

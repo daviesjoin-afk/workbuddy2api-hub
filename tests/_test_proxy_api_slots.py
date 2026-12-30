@@ -132,6 +132,10 @@ class ProxyApiSettingsTests(unittest.TestCase):
                 "ip": "1.2.3.4",
                 "country": "中国",
                 "probed_at": 1700000001,
+                "health_status": "unhealthy",
+                "health_fails": 4,
+                "health_checked_at": 1700000002,
+                "health_error": "old exit refused",
             })
             updated = wb_settings.set_proxy_slots(d, [
                 {
@@ -145,6 +149,10 @@ class ProxyApiSettingsTests(unittest.TestCase):
                     "ip": "1.2.3.4",
                     "country": "中国",
                     "probed_at": 1700000001,
+                    "health_status": "unhealthy",
+                    "health_fails": 4,
+                    "health_checked_at": 1700000002,
+                    "health_error": "old exit refused",
                 },
                 saved[1],
             ])
@@ -155,6 +163,10 @@ class ProxyApiSettingsTests(unittest.TestCase):
             self.assertEqual(updated[0]["api_error"], "")
             self.assertEqual(updated[0]["ip"], "")
             self.assertEqual(updated[0]["probed_at"], 0)
+            self.assertEqual(updated[0].get("health_status", ""), "")
+            self.assertEqual(updated[0].get("health_fails", 0), 0)
+            self.assertEqual(updated[0].get("health_checked_at", 0), 0)
+            self.assertEqual(updated[0].get("health_error", ""), "")
 
 
 class ProxyApiRefresherAndRoutesTests(unittest.TestCase):
@@ -252,6 +264,173 @@ class ProxyApiRefresherAndRoutesTests(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def _seed_health_failover_slots(self, accounts_dir, api_url):
+        wb_settings.set_proxy_slots(accounts_dir, [
+            {
+                "id": "slot-1",
+                "name": "dynamic",
+                "api_url": api_url,
+                "url": "http://old:pass@10.0.0.1:8001",
+                "enabled": True,
+                "health_status": "unhealthy",
+                "health_fails": 4,
+                "health_checked_at": 1700000001,
+                "health_error": "old exit refused",
+            },
+            {
+                "id": "slot-2",
+                "name": "backup",
+                "url": "http://10.0.0.2:8002",
+                "enabled": True,
+                "health_status": "healthy",
+            },
+        ])
+        wb_settings.set_proxy_health(accounts_dir, {
+            "enabled": True,
+            "fail_threshold": 2,
+            "failover_policy": "other_slot",
+        })
+
+    def test_refresh_probe_success_clears_stale_unhealthy_and_restores_bound_slot(self):
+        new_url = "http://new:pass@10.0.0.3:8003"
+        with tempfile.TemporaryDirectory(prefix="wb-api-health-") as d:
+            api_url = "http://api.example.com/router?secret=test"
+            self._seed_health_failover_slots(d, api_url)
+            before = wb_settings.resolve_effective_slot_proxy(
+                wb_settings.proxy_slots(d), "slot-1", "u-dyn",
+                failover_policy="other_slot",
+            )
+            self.assertEqual(before, ("http://10.0.0.2:8002", "slot-2"))
+
+            refresher = wb_proxy_api.ProxyApiRefresher(
+                d,
+                fetcher=lambda _url, default_protocol="http": {
+                    "url": new_url,
+                    "expires_at": 0,
+                },
+                prober=lambda _url: {
+                    "ok": True,
+                    "exit_ip": "10.0.0.3",
+                    "latency_ms": 12,
+                    "error": "",
+                    "intel_ok": True,
+                    "country": "中国",
+                    "country_code": "CN",
+                    "ip_type": "residential",
+                    "isp": "ISP",
+                    "asn": "AS1",
+                },
+            )
+            result = refresher.refresh_slot(
+                "slot-1", force=True, reason="manual", probe=True
+            )
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["probe_ok"])
+            self.assertEqual(result["slot"]["health_status"], "healthy")
+            self.assertEqual(result["slot"]["health_fails"], 0)
+            self.assertEqual(result["slot"]["health_error"], "")
+
+            saved = wb_settings.find_proxy_slot(d, "slot-1")
+            self.assertEqual(saved["health_status"], "healthy")
+            self.assertEqual(saved.get("health_fails", 0), 0)
+            self.assertEqual(saved.get("health_error", ""), "")
+            self.assertGreater(saved["health_checked_at"], 1700000001)
+            after = wb_settings.resolve_effective_slot_proxy(
+                wb_settings.proxy_slots(d), "slot-1", "u-dyn",
+                failover_policy="other_slot",
+            )
+            self.assertEqual(after, (new_url, "slot-1"))
+
+    def test_refresh_without_successful_probe_never_marks_new_exit_healthy(self):
+        cases = (
+            ("probe disabled", False, lambda _url: {"ok": True}),
+            ("prober unavailable", True, None),
+            ("probe failed", True, lambda _url: {
+                "ok": False,
+                "error": "new exit refused",
+                "exit_ip": "",
+                "latency_ms": 8,
+                "intel_ok": False,
+            }),
+        )
+        for label, probe, prober in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory(
+                    prefix="wb-api-health-neg-") as d:
+                api_url = "http://api.example.com/router?secret=test"
+                self._seed_health_failover_slots(d, api_url)
+                refresher = wb_proxy_api.ProxyApiRefresher(
+                    d,
+                    fetcher=lambda _url, default_protocol="http": {
+                        "url": "http://new:pass@10.0.0.3:8003",
+                        "expires_at": 0,
+                    },
+                    prober=prober,
+                )
+                result = refresher.refresh_slot(
+                    "slot-1", force=True, reason="manual", probe=probe
+                )
+                self.assertTrue(result["ok"])
+                saved = wb_settings.find_proxy_slot(d, "slot-1")
+                self.assertNotEqual(saved.get("health_status"), "healthy")
+                self.assertNotEqual(saved.get("health_error"), "old exit refused")
+                if label == "probe failed":
+                    self.assertEqual(saved.get("health_status"), "unhealthy")
+                    self.assertEqual(saved.get("health_fails"), 1)
+                    self.assertEqual(saved.get("health_error"), "new exit refused")
+                    self.assertGreater(saved.get("health_checked_at", 0), 1700000001)
+                else:
+                    self.assertFalse(saved.get("health_status"))
+                    self.assertEqual(saved.get("health_fails", 0), 0)
+                    self.assertEqual(saved.get("health_error", ""), "")
+                    self.assertEqual(saved.get("health_checked_at", 0), 0)
+
+    def test_refresh_without_probe_then_failed_test_stays_unverified(self):
+        with tempfile.TemporaryDirectory(prefix="wb-api-health-test-") as d:
+            self._seed_health_failover_slots(
+                d, "http://api.example.com/router?secret=test"
+            )
+            refresher = wb_proxy_api.ProxyApiRefresher(
+                d,
+                fetcher=lambda _url, default_protocol="http": {
+                    "url": "http://new:pass@10.0.0.3:8003",
+                    "expires_at": 0,
+                },
+            )
+            fake_app = mock.Mock()
+            fake_app.ACCOUNTS_DIR = d
+            fake_app.POOL = None
+            fake_app.log = lambda _msg: None
+            fake_app.refresh_proxy_slot = refresher.refresh_slot
+            fake_app.probe_proxy_intel = lambda _url: {
+                "ok": False,
+                "exit_ip": "",
+                "latency_ms": 9,
+                "error": "new exit refused",
+                "intel_ok": False,
+            }
+            h = _StubHandler()
+
+            code = wb_management_network.proxy_slots(
+                fake_app, h, "/proxy/slots/refresh",
+                {"id": "slot-1", "probe": False},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(h.body["ok"])
+            refreshed = wb_settings.find_proxy_slot(d, "slot-1")
+            self.assertFalse(refreshed.get("health_status"))
+            self.assertNotIn("old exit refused", refreshed.get("health_error", ""))
+
+            code = wb_management_network.proxy_slots(
+                fake_app, h, "/proxy/slots/test", {"id": "slot-1"},
+            )
+            self.assertEqual(code, 200)
+            self.assertFalse(h.body["ok"])
+            tested = wb_settings.find_proxy_slot(d, "slot-1")
+            self.assertNotEqual(tested.get("health_status"), "healthy")
+            self.assertFalse(tested.get("health_status"))
+            self.assertEqual(tested.get("health_fails"), 1)
+            self.assertEqual(tested.get("health_error"), "new exit refused")
 
     def test_management_routes_save_refresh_test(self):
         srv, api_url, state = self._start_api_server([
@@ -355,6 +534,64 @@ class ProxyApiRefresherAndRoutesTests(unittest.TestCase):
             self.assertEqual(len(results), 2)
             self.assertTrue(all(r["ok"] for r in results))
             self.assertEqual(calls["n"], 2)  # serialized by lock, no corrupted state
+
+    def test_refresh_discards_result_when_api_url_changes_during_fetch(self):
+        old_api = "http://api.example.com/old?secret=old"
+        new_api = "http://api.example.com/new?secret=new"
+        for outcome, payload in (
+                ("success", {"url": "http://u:p@10.0.0.9:8009", "expires_at": 0}),
+                ("failure", RuntimeError("vendor busy"))):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory(
+                    prefix="wb-api-stale-") as d:
+                wb_settings.set_proxy_slots(d, [{
+                    "id": "slot-1",
+                    "api_url": old_api,
+                    "enabled": True,
+                }])
+                started = threading.Event()
+                release = threading.Event()
+
+                def slow_fetch(_url, default_protocol="http",
+                               outcome=outcome, payload=payload):
+                    started.set()
+                    release.wait(3)
+                    if outcome == "failure":
+                        raise payload
+                    return dict(payload)
+
+                refresher = wb_proxy_api.ProxyApiRefresher(
+                    d, fetcher=slow_fetch,
+                )
+                results = []
+                worker = threading.Thread(
+                    target=lambda: results.append(
+                        refresher.refresh_slot(
+                            "slot-1", force=True, reason="manual", probe=False
+                        )
+                    )
+                )
+                worker.start()
+                self.assertTrue(started.wait(2))
+
+                current = wb_settings.proxy_slots(d)
+                current[0]["api_url"] = new_api
+                wb_settings.set_proxy_slots(d, current)
+                release.set()
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(len(results), 1)
+                result = results[0]
+                self.assertFalse(result["ok"])
+                self.assertTrue(result.get("skipped"))
+                self.assertIsNone(result.get("slot"))
+
+                saved = wb_settings.find_proxy_slot(d, "slot-1")
+                self.assertEqual(saved["api_url"], new_api)
+                self.assertEqual(saved["url"], "")
+                self.assertEqual(saved["api_refreshed_at"], 0)
+                self.assertEqual(saved["api_error"], "")
+                self.assertEqual(saved.get("health_status", ""), "")
+                self.assertEqual(refresher._fail_state.get("slot-1"), None)
 
 
 if __name__ == "__main__":

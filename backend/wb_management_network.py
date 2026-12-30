@@ -161,8 +161,13 @@ def proxy_slots(app, handler, path, payload):
                 app.ACCOUNTS_DIR,
                 slot_id,
                 updated_fields,
+                expected_url=slot["url"],
             )
-            if old_health == "unhealthy":
+            if updated is None:
+                reply["ok"] = False
+                reply["error"] = "slot URL changed during probe"
+                reply["skipped"] = True
+            if updated is not None and old_health == "unhealthy":
                 saved_all = wb_settings.proxy_slots(app.ACCOUNTS_DIR)
                 if app.POOL:
                     app.POOL.apply_proxy_slots(saved_all)
@@ -181,7 +186,11 @@ def proxy_slots(app, handler, path, payload):
             hcfg = wb_settings.proxy_health_config(app.ACCOUNTS_DIR)
             fails = max(0, int(slot.get("health_fails") or 0)) + 1
             old_health = str(slot.get("health_status") or "").strip().lower()
-            new_health = "unhealthy" if fails >= max(1, int(hcfg.get("fail_threshold") or 2)) else (old_health or "healthy")
+            new_health = (
+                "unhealthy"
+                if fails >= max(1, int(hcfg.get("fail_threshold") or 2))
+                else old_health
+            )
             updated = wb_settings.update_proxy_slot(
                 app.ACCOUNTS_DIR,
                 slot_id,
@@ -191,8 +200,13 @@ def proxy_slots(app, handler, path, payload):
                     "health_checked_at": now_ts,
                     "health_error": str(probe.get("error") or "probe failed")[:200],
                 },
+                expected_url=slot["url"],
             )
-            if new_health != old_health:
+            if updated is None:
+                reply["ok"] = False
+                reply["error"] = "slot URL changed during probe"
+                reply["skipped"] = True
+            if updated is not None and new_health != old_health:
                 saved_all = wb_settings.proxy_slots(app.ACCOUNTS_DIR)
                 if app.POOL:
                     app.POOL.apply_proxy_slots(saved_all)

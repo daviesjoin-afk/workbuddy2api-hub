@@ -5437,6 +5437,10 @@ def set_proxy_slots(accounts_dir, slots):
                     entry["isp"] = ""
                     entry["asn"] = ""
                     entry["probed_at"] = 0
+                    entry["health_status"] = ""
+                    entry["health_fails"] = 0
+                    entry["health_checked_at"] = 0
+                    entry["health_error"] = ""
             cleaned.append(entry)
         data["proxy_slots"] = cleaned
         data["proxy_slot_seq"] = seq
@@ -5444,13 +5448,19 @@ def set_proxy_slots(accounts_dir, slots):
         return cleaned
 
 
-def update_proxy_slot(accounts_dir, slot_id, fields, defaults=None):
+def update_proxy_slot(accounts_dir, slot_id, fields, defaults=None, expected_url=None,
+                      expected_api_url=None):
     """Merge `fields` into one stored slot; returns the merged copy, or None.
 
     Both the read and the write happen under the store lock. A plain
     read-modify-write from the caller would race with a panel save and write
     back a list that no longer matches what is on disk, silently reverting
     whatever the other writer changed.
+
+    When `expected_url` is supplied, the write is skipped if the slot's URL
+    changed while an asynchronous probe was running.
+    `expected_api_url` applies the same guard when an extraction URL is
+    replaced while a refresh is in flight.
 
     `defaults` are applied only to fields that are still empty at write time,
     so a value the operator typed while the caller was working is never
@@ -5463,6 +5473,14 @@ def update_proxy_slot(accounts_dir, slot_id, fields, defaults=None):
         out, found = [], None
         for entry in proxy_slots(accounts_dir):
             if entry["id"] == slot_id and found is None:
+                if (expected_url is not None
+                        and str(entry.get("url") or "").strip()
+                        != str(expected_url).strip()):
+                    return None
+                if (expected_api_url is not None
+                        and str(entry.get("api_url") or "").strip()
+                        != str(expected_api_url).strip()):
+                    return None
                 entry = dict(entry)
                 entry.update(fields)
                 for key, value in (defaults or {}).items():

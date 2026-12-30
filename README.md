@@ -207,6 +207,11 @@ python -X utf8 tests/run_all.py
 
 ---
 
+### Unreleased
+
+- **API 动态代理换 IP 后同步健康状态**：成功提取新出口或修改提取链接时清除旧出口的 `health_*`；探活成功写回 `healthy`、清零失败次数并清除错误，探活失败或未探活均不会误标健康；晚到的旧出口探活或提取结果若发现槽位 URL/提取链接已变化则丢弃；面板「换 IP / 测试」立即同步状态显示，故障切换流量回到已恢复的绑定槽。
+- **Sync API proxy health after IP rotation**: Clears stale `health_*` fields when an API-extracted slot gets a new exit or extraction URL; a successful probe records `healthy` with zero failures and no error, while failed or skipped probes are never marked healthy. Late probe or extraction results are discarded after the slot URL or extraction URL changes; the dashboard updates health immediately for Rotate IP and Test, and failover traffic returns to the recovered bound slot.
+
 ### v2.9.6
 
 - **慢速模式 + 临期账号优先（Python + Go + 面板 UI）**：新增 `slow_mode` 设置，支持按渠道（`cn` / `intl` / `codearts` / `raccoon`）锁定单健康账号、单连接、并发上限 `≤ 2`，繁忙时排队等待不拉起第二个号（且不阻塞其他渠道）；仅在当前账号触发限流/冷却/额度耗尽/401/不可用时才顺延切换；可选 `prefer_expiring`（选号/切号优先积分最早到期账号）；新增 `tests/_test_slow_mode.py`、`tests/_test_slow_mode_ui.js` 与 Go `slow_mode_test.go`。

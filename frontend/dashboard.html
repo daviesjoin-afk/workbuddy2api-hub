@@ -37793,6 +37793,10 @@ async function refreshProxySlot(index, btn){
       ['url', 'api_refreshed_at', 'api_expires_at', 'api_error', 'ip', 'country', 'country_code', 'ip_type', 'isp', 'asn', 'probed_at'].forEach(k => {
         if(r.slot[k] !== undefined) row[k] = r.slot[k];
       });
+      row.health_status = String(r.slot.health_status || '');
+      row.health_fails = Number(r.slot.health_fails || 0) || 0;
+      row.health_checked_at = Number(r.slot.health_checked_at || 0) || 0;
+      row.health_error = String(r.slot.health_error || '');
       if(r.slot.name) row.name = r.slot.name;
       row.label = row.name || autoSlotName(row) || row.id;
       renderProxySlots();
@@ -37830,6 +37834,10 @@ async function testProxySlot(index, btn){
       ['url', 'api_refreshed_at', 'api_expires_at', 'api_error', 'ip', 'country', 'country_code', 'ip_type', 'isp', 'asn', 'probed_at'].forEach(k => {
         if(r.slot[k] !== undefined) row[k] = r.slot[k];
       });
+      row.health_status = String(r.slot.health_status || '');
+      row.health_fails = Number(r.slot.health_fails || 0) || 0;
+      row.health_checked_at = Number(r.slot.health_checked_at || 0) || 0;
+      row.health_error = String(r.slot.health_error || '');
       if(r.slot.name) row.name = r.slot.name;
       row.label = row.name || autoSlotName(row) || row.id;
       renderProxySlots();

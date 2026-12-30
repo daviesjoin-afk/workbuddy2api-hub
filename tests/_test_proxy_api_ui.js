@@ -31,8 +31,20 @@ let mockSlots = [
     max_accounts: 1,
     bound: 1,
     ip: '122.224.1.2',
+    health_status: 'unhealthy',
+    health_fails: 2,
+    health_checked_at: 1700000100,
+    health_error: 'old exit refused',
   },
 ];
+let nextTestProbe = {
+  ok: true,
+  health_status: 'healthy',
+  health_fails: 0,
+  health_checked_at: 1700000600,
+  health_error: '',
+  error: '',
+};
 
 dom.installDom({
   fetch: (url, init) => {
@@ -48,6 +60,10 @@ dom.installDom({
         api_refreshed_at: 1700000400,
         api_expires_at: 1700000700,
         api_error: '',
+        health_status: 'healthy',
+        health_fails: 0,
+        health_checked_at: 1700000500,
+        health_error: '',
       };
       const payload = {
         ok: true,
@@ -57,6 +73,29 @@ dom.installDom({
         country: rotated.country,
         ip_type: rotated.ip_type,
         slot: rotated,
+      };
+      return Promise.resolve({
+        status: 200, ok: true,
+        json: () => Promise.resolve(payload),
+        text: () => Promise.resolve(JSON.stringify(payload)),
+      });
+    }
+    if(target === '/proxy/slots/test'){
+      const tested = {
+        ...mockSlots[0],
+        health_status: nextTestProbe.health_status,
+        health_fails: nextTestProbe.health_fails,
+        health_checked_at: nextTestProbe.health_checked_at,
+        health_error: nextTestProbe.health_error,
+      };
+      const payload = {
+        ok: nextTestProbe.ok,
+        id: body.id,
+        url: tested.url,
+        exit_ip: tested.ip,
+        latency_ms: 12,
+        error: nextTestProbe.error,
+        slot: tested,
       };
       return Promise.resolve({
         status: 200, ok: true,
@@ -83,6 +122,7 @@ const api = new Function(script + `
     slotPayload,
     toggleProxyCredsMask,
     refreshProxySlot,
+    testProxySlot,
     isProxyApiUrl,
     maskProxyApiUrl,
     translate: s => window.WB_I18N.translate(s),
@@ -136,7 +176,44 @@ global.__toasts = toasts;
   await api.refreshProxySlot(0, null);
   assert.strictEqual(api.getSlots()[0].ip, '122.224.3.4');
   assert.strictEqual(api.getSlots()[0].url, 'http://newuser:newpass@122.224.3.4:19090');
+  assert.strictEqual(api.getSlots()[0].health_status, 'healthy');
+  assert.strictEqual(api.getSlots()[0].health_fails, 0);
+  assert.strictEqual(api.getSlots()[0].health_checked_at, 1700000500);
+  assert.strictEqual(api.getSlots()[0].health_error, '');
+  const refreshedHtml = dom.byId('slotList').innerHTML;
+  assert.ok(refreshedHtml.includes('正常'), 'healthy badge should render after refresh');
+  assert.ok(!refreshedHtml.includes('异常'), 'stale unhealthy badge should disappear after refresh');
   assert.ok(toasts.some(([m, k]) => k === 'ok' && m.includes('122.224.3.4')));
+
+  // Test button also applies the health fields returned by the backend.
+  api.setSlots(JSON.parse(JSON.stringify(mockSlots)));
+  await api.testProxySlot(0, null);
+  assert.strictEqual(api.getSlots()[0].health_status, 'healthy');
+  assert.strictEqual(api.getSlots()[0].health_error, '');
+  assert.ok(dom.byId('slotList').innerHTML.includes('正常'));
+  assert.ok(!dom.byId('slotList').innerHTML.includes('异常'));
+
+  nextTestProbe = {
+    ok: false,
+    health_status: 'unhealthy',
+    health_fails: 2,
+    health_checked_at: 1700000700,
+    health_error: 'probe failed',
+    error: 'probe failed',
+  };
+  api.setSlots([{
+    ...mockSlots[0],
+    health_status: 'healthy',
+    health_fails: 0,
+    health_checked_at: 1700000500,
+    health_error: '',
+  }]);
+  await api.testProxySlot(0, null);
+  assert.strictEqual(api.getSlots()[0].health_status, 'unhealthy');
+  assert.strictEqual(api.getSlots()[0].health_fails, 2);
+  assert.strictEqual(api.getSlots()[0].health_error, 'probe failed');
+  assert.ok(dom.byId('slotList').innerHTML.includes('异常'));
+  assert.ok(!dom.byId('slotList').innerHTML.includes('正常'));
 
   // 5. i18n keys exist
   assert.strictEqual(api.translate('API 动态'), 'API dynamic');
