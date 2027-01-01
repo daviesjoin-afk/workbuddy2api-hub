@@ -136,6 +136,28 @@ class SlowModePoolTests(unittest.TestCase):
             # Excluding u2 rotates back to u1
             self.assertEqual(pool.pick_slow_mode(realm="cn", exclude={"u2"}).uid, "u1")
 
+    def test_account_pool_slow_mode_prefers_affinity_account(self):
+        with tempfile.TemporaryDirectory(prefix="wb-slow-aff-") as d:
+            pool = wb_accounts.AccountPool(d, log=lambda _m: None)
+            a1 = self._make_acct("u1", "cn")
+            a2 = self._make_acct("u2", "cn")
+            a3 = self._make_acct("u3", "cn")
+            pool.accounts = [a1, a2, a3]
+
+            # Pin is u1; a conversation bound to u2 keeps u2.
+            self.assertEqual(pool.pick_slow_mode(realm="cn").uid, "u1")
+            self.assertEqual(
+                pool.pick_slow_mode(realm="cn", prefer_uid="u2").uid, "u2")
+            self.assertEqual(pool.slow_active_uid("cn"), "u1")
+            # When the bound account is busy (excluded), fall back to the pin.
+            self.assertEqual(
+                pool.pick_slow_mode(realm="cn", prefer_uid="u2",
+                                    exclude={"u2"}).uid, "u1")
+            # Excluded pin with a bound peer: rotation reaches a free peer.
+            self.assertEqual(
+                pool.pick_slow_mode(realm="cn", prefer_uid="u2",
+                                    exclude={"u1"}).uid, "u2")
+
     def test_prefer_expiring_order_and_switch(self):
         with tempfile.TemporaryDirectory(prefix="wb-slow-exp-") as d:
             pool = wb_accounts.AccountPool(d, log=lambda _m: None)
@@ -352,33 +374,68 @@ class _SlowModeResponse(object):
         self.closed += 1
 
 
+class _SlowModeAffinity(object):
+    def __init__(self):
+        self.bindings = {}
+        self.binds = []
+
+    def get(self, key):
+        return self.bindings.get(key)
+
+    def recent(self, key):
+        uid = self.bindings.get(key)
+        return [uid] if uid else []
+
+    def bind(self, key, uid):
+        if not key or not uid:
+            return
+        self.bindings[key] = uid
+        self.binds.append((key, uid))
+
+    def unbind(self, key):
+        self.bindings.pop(key, None)
+
+    def demote(self, key, uid=None):
+        if uid is None:
+            self.bindings.pop(key, None)
+        elif self.bindings.get(key) == uid:
+            self.bindings.pop(key, None)
+
+
 class _SlowModePool(object):
     def __init__(self, accounts):
         self.accounts = list(accounts)
         self.picked = threading.Event()
         self.pick_results = []
         self.pick_calls = []
-        self.affinity = type("Affinity", (), {
-            "bind": lambda self, key, uid: None,
-            "unbind": lambda self, key: None,
-            "demote": lambda self, key, uid=None: None,
-        })()
+        self.affinity = _SlowModeAffinity()
+
+    def get(self, uid):
+        for account in self.accounts:
+            if account.uid == uid:
+                return account
+        return None
 
     def count_ready(self, realm=None, model=None, allowed=None, refresh=True):
         return sum(1 for a in self.accounts
                    if a.realm == realm and a.ready(model=model))
 
     def pick_slow_mode(self, realm=None, exclude=None, model=None, allowed=None,
-                       scope=None, prefer_expiring=False):
+                       scope=None, prefer_expiring=False, prefer_uid=None):
         excluded = set(exclude or ())
         self.pick_calls.append((realm, excluded, model))
+        eligible = [account for account in self.accounts
+                    if (account.realm == realm and account.uid not in excluded
+                        and (allowed is None or account.uid in allowed)
+                        and account.ready(model=model))]
         chosen = None
-        for account in self.accounts:
-            if (account.realm == realm and account.uid not in excluded
-                    and (allowed is None or account.uid in allowed)
-                    and account.ready(model=model)):
-                chosen = account
-                break
+        if prefer_uid:
+            for account in eligible:
+                if account.uid == prefer_uid:
+                    chosen = account
+                    break
+        if chosen is None and eligible:
+            chosen = eligible[0]
         self.pick_results.append(chosen.uid if chosen is not None else None)
         self.picked.set()
         return chosen
@@ -470,55 +527,36 @@ class SlowModeClassicQueueTests(unittest.TestCase):
 
         wb_accounts.urlopen = fake_urlopen
 
-    def _request(self):
+    def _request(self, session_key=None):
         return wb_proxy.open_upstream(
             {"model": "deepseek-v4.1-flash",
              "messages": [{"role": "user", "content": "hi"}]},
+            session_key=session_key,
             target_realm="intl")
 
-    def test_slow_mode_waits_for_locked_slot_without_switching_account(self):
+    def test_slow_mode_spreads_busy_account_to_free_peer(self):
         wb_proxy.ACCOUNT_SLOT_WAIT_MAX = 0.05
         wb_proxy.CHAT_SLOT_WAIT_SECONDS = 1.0
         self.assertTrue(wb_proxy.account_slot_acquire(
             self.a1, limit=1, track_unlimited=True))
-        held = [True]
-        result = {}
-
-        def worker():
-            try:
-                result["value"] = self._request()
-            except BaseException as exc:
-                result["error"] = exc
-
-        thread = threading.Thread(target=worker)
-        thread.start()
         response = None
         try:
-            self.assertTrue(self.pool.picked.wait(1.0))
-            time.sleep(wb_proxy.ACCOUNT_SLOT_WAIT_MAX + 0.08)
-            self.assertTrue(thread.is_alive(),
-                            "慢速请求应在旧等待预算之后继续排队")
-            wb_proxy.account_slot_release(self.a1)
-            held[0] = False
-            thread.join(2.0)
-            self.assertFalse(thread.is_alive())
-            self.assertNotIn("error", result)
-            response, account, _effort = result["value"]
-            self.assertEqual(account.uid, "a1")
-            self.assertEqual(response._wb_account_uid, "a1")
+            started = time.monotonic()
+            response, account, _effort = self._request(session_key="sess-2")
+            self.assertLess(time.monotonic() - started, 0.8,
+                            "首选账号忙时应立即换号，不该等待")
+            self.assertEqual(account.uid, "a2")
+            self.assertEqual(response._wb_account_uid, "a2")
             self.assertEqual(len(self.upstream_calls), 1)
-            self.assertEqual(self.pool.pick_results, ["a1"])
-            self.assertTrue(all("a1" not in excluded
-                                for _realm, excluded, _model
-                                in self.pool.pick_calls))
-            self.assertEqual(wb_proxy.account_inflight_snapshot(), {"a1": 1})
+            self.assertEqual(self.pool.pick_results, ["a1", "a2"])
+            self.assertEqual(self.pool.pick_calls[0][1] & {"a1"}, set())
+            self.assertIn("a1", self.pool.pick_calls[1][1])
+            self.assertEqual(wb_proxy.account_inflight_snapshot(),
+                             {"a1": 1, "a2": 1})
         finally:
-            if held[0]:
-                wb_proxy.account_slot_release(self.a1)
             if response is not None:
                 response.close()
-            if thread.is_alive():
-                thread.join(2.0)
+            wb_proxy.account_slot_release(self.a1)
         self.assertEqual(wb_proxy.account_inflight_snapshot(), {})
 
     def test_slow_mode_wait_uses_chat_budget_then_reports_pool_busy(self):
@@ -526,6 +564,8 @@ class SlowModeClassicQueueTests(unittest.TestCase):
         wb_proxy.CHAT_SLOT_WAIT_SECONDS = 0.18
         self.assertTrue(wb_proxy.account_slot_acquire(
             self.a1, limit=1, track_unlimited=True))
+        self.assertTrue(wb_proxy.account_slot_acquire(
+            self.a2, limit=1, track_unlimited=True))
         try:
             started = time.monotonic()
             with self.assertRaises(wb_proxy.RateLimited) as caught:
@@ -537,18 +577,22 @@ class SlowModeClassicQueueTests(unittest.TestCase):
             self.assertEqual(caught.exception.error_code, "pool_busy")
             self.assertEqual(caught.exception.wait, 5)
             self.assertEqual(self.upstream_calls, [])
-            self.assertEqual(self.pool.pick_results, ["a1"])
-            self.assertEqual(wb_proxy.account_inflight_snapshot(), {"a1": 1})
+            self.assertEqual(self.pool.pick_results, ["a1", "a2", None])
+            self.assertEqual(wb_proxy.account_inflight_snapshot(),
+                             {"a1": 1, "a2": 1})
         finally:
             wb_proxy.account_slot_release(self.a1)
+            wb_proxy.account_slot_release(self.a2)
         self.assertEqual(wb_proxy.account_inflight_snapshot(), {})
 
-    def test_slow_mode_wait_repicks_when_locked_account_becomes_unready(self):
+    def test_slow_mode_waits_when_all_accounts_busy_then_takes_freed_slot(self):
         wb_proxy.ACCOUNT_SLOT_WAIT_MAX = 0.05
         wb_proxy.CHAT_SLOT_WAIT_SECONDS = 1.0
         self.assertTrue(wb_proxy.account_slot_acquire(
             self.a1, limit=1, track_unlimited=True))
-        held = [True]
+        self.assertTrue(wb_proxy.account_slot_acquire(
+            self.a2, limit=1, track_unlimited=True))
+        held = {"a1": True, "a2": True}
         result = {}
 
         def worker():
@@ -562,25 +606,57 @@ class SlowModeClassicQueueTests(unittest.TestCase):
         response = None
         try:
             self.assertTrue(self.pool.picked.wait(1.0))
-            self.a1.enabled = False
+            time.sleep(0.12)
+            self.assertTrue(thread.is_alive(),
+                            "所有可用账号都忙时应进入等待而不是直接判忙")
+            wb_proxy.account_slot_release(self.a2)
+            held["a2"] = False
             thread.join(1.0)
             self.assertFalse(thread.is_alive(),
-                             "锁定账号失效后应立即重选，而不是等满预算")
+                             "任一账号释放名额后应立即承接等待中的会话")
             self.assertNotIn("error", result)
             response, account, _effort = result["value"]
             self.assertEqual(account.uid, "a2")
             self.assertEqual(response._wb_account_uid, "a2")
-            self.assertEqual(self.pool.pick_results, ["a1", "a2"])
+            self.assertEqual(self.pool.pick_results, ["a1", "a2", None])
             self.assertEqual(len(self.upstream_calls), 1)
             self.assertEqual(wb_proxy.account_inflight_snapshot(),
                              {"a1": 1, "a2": 1})
         finally:
-            if held[0]:
+            if held["a1"]:
                 wb_proxy.account_slot_release(self.a1)
+            if held["a2"]:
+                wb_proxy.account_slot_release(self.a2)
             if response is not None:
                 response.close()
             if thread.is_alive():
                 thread.join(2.0)
+        self.assertEqual(wb_proxy.account_inflight_snapshot(), {})
+
+    def test_slow_mode_binds_session_and_prefers_affinity_account(self):
+        resp1, acct1, _ = self._request(session_key="sess-1")
+        self.assertEqual(acct1.uid, "a1")
+        self.assertEqual(self.pool.affinity.get("sess-1"), "a1")
+        resp1.close()
+        held = wb_proxy.account_slot_acquire(
+            self.a1, limit=1, track_unlimited=True)
+        self.assertTrue(held)
+        try:
+            # a1 is busy: a second session lands on a2, and the slow pin moves.
+            resp2, acct2, _ = self._request(session_key="sess-2")
+            self.assertEqual(acct2.uid, "a2")
+            self.assertEqual(self.pool.affinity.get("sess-2"), "a2")
+            resp2.close()
+            # a1 is free again: sess-1 goes back to its own account even
+            # though the new-session pin now points at a2.
+            wb_proxy.account_slot_release(self.a1)
+            held = False
+            resp3, acct3, _ = self._request(session_key="sess-1")
+            self.assertEqual(acct3.uid, "a1")
+            resp3.close()
+        finally:
+            if held:
+                wb_proxy.account_slot_release(self.a1)
         self.assertEqual(wb_proxy.account_inflight_snapshot(), {})
 
 

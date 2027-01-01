@@ -1,3 +1,7 @@
+## Unreleased
+
+- **慢速模式改为「一账号一会话」并按账号分散新会话（Python + Go + 面板说明）**：慢速模式继续限制单账号并发（默认 1）、单连接，但首选账号已有会话在跑时，新的会话请求会分配到下一个空闲健康账号，不再排队等待同一个账号并在 2–3 个会话时直接报 `pool_busy`。同一会话成功后绑定到承接账号（session affinity），下一轮优先回到原账号；只有所有可用账号都占满时才按 `CHAT_SLOT_WAIT_SECONDS` 排队等待，超时才报繁忙。账号触发限流/冷却/额度耗尽/401 时仍自动切换。UI 说明与 toast 同步更新。
+
 ## v2.9.7
 
 - **API Key 三档号池隔离（`pool_scope`: `""` / `"media"` / `"all"`，Python + Go + 面板 UI）**：默认 `""` 仅返回聊天模型；`"media"` 仅返回对应渠道媒体模型、生图/生视频强制路由至媒体池账号并拒绝聊天路由（403）；`"all"` 合并返回聊天与媒体模型，方便无限画布等单 Key 场景；新增 `tests/_test_api_key_pool_scope.py`、`tests/_test_api_key_pool_scope_ui.js` 与 Go `key_pool_scope_test.go`。

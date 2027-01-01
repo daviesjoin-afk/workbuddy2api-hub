@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestSlowModePinsSingleAccountAndQueuesWithoutSwitching(t *testing.T) {
+func TestSlowModeUsesNextAccountWhenPinnedIsBusy(t *testing.T) {
 	pool := New()
 	now := time.Unix(1700000000, 0)
 	pool.now = func() time.Time { return now }
@@ -41,19 +41,27 @@ func TestSlowModePinsSingleAccountAndQueuesWithoutSwitching(t *testing.T) {
 		l.Release(200)
 	}
 
-	// Hold cn-a busy; concurrent cn request must queue on cn-a (not wake cn-b).
+	// Hold cn-a busy: a second concurrent cn session must go to cn-b instead
+	// of queueing behind cn-a.
 	first, code, err := pool.Acquire(context.Background(), cfg, Input{Secret: "s1", Realm: "cn", Model: "m1", Session: "s1"}, nil)
 	if err != nil || code != 200 || first.Account.UID != "cn-a" {
 		t.Fatalf("first failed: %v %d", err, code)
 	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel2()
+	second, code, err := pool.Acquire(ctx2, cfg, Input{Secret: "s1", Realm: "cn", Model: "m1", Session: "s2"}, nil)
+	if err != nil || code != 200 || second.Account.UID != "cn-b" {
+		t.Fatalf("second concurrent session should use cn-b, got code=%d err=%v", code, err)
+	}
 
+	// Both cn accounts are full now: a third session queues until one frees.
 	type res struct {
 		uid string
 		err error
 	}
 	done := make(chan res, 1)
 	go func() {
-		l, _, e := pool.Acquire(context.Background(), cfg, Input{Secret: "s1", Realm: "cn", Model: "m1", Session: "s2"}, nil)
+		l, _, e := pool.Acquire(context.Background(), cfg, Input{Secret: "s1", Realm: "cn", Model: "m1", Session: "s3"}, nil)
 		if e != nil {
 			done <- res{err: e}
 			return
@@ -64,8 +72,13 @@ func TestSlowModePinsSingleAccountAndQueuesWithoutSwitching(t *testing.T) {
 	}()
 
 	time.Sleep(60 * time.Millisecond)
+	select {
+	case got := <-done:
+		t.Fatalf("third session should wait while both cn accounts are full, got %+v", got)
+	default:
+	}
 
-	// While cn waiter is queued on busy cn-a, intl must NOT be blocked!
+	// intl is not part of slow mode and must not be blocked by the cn waiter.
 	intlCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	intl1, code, err := pool.Acquire(intlCtx, cfg, Input{Secret: "s1", Realm: "intl", Model: "m1", Session: "i1"}, nil)
@@ -82,11 +95,11 @@ func TestSlowModePinsSingleAccountAndQueuesWithoutSwitching(t *testing.T) {
 	intl1.Release(200)
 	intl2.Release(200)
 
-	// Release first cn request cleanly -> queued waiter gets cn-a (still never cn-b).
 	first.Release(200)
+	second.Release(200)
 	got := <-done
-	if got.err != nil || got.uid != "cn-a" {
-		t.Fatalf("expected queued waiter to run on cn-a, got uid=%q err=%v", got.uid, got.err)
+	if got.err != nil || (got.uid != "cn-a" && got.uid != "cn-b") {
+		t.Fatalf("expected queued waiter to run on a freed cn account, got uid=%q err=%v", got.uid, got.err)
 	}
 }
 
@@ -210,7 +223,7 @@ func TestSlowModeCustomConcurrencyCap(t *testing.T) {
 		},
 	}
 
-	// First 3 concurrent leases must all pin to cn-a.
+	// First 3 concurrent leases fill cn-a to its per-account cap of 3.
 	held := make([]*Lease, 0, 3)
 	for i := 0; i < 3; i++ {
 		l, code, err := pool.Acquire(context.Background(), cfg, Input{Secret: "s1", Realm: "cn", Model: "m1", Session: string(rune('a' + i))}, nil)
@@ -223,35 +236,23 @@ func TestSlowModeCustomConcurrencyCap(t *testing.T) {
 		held = append(held, l)
 	}
 
-	// 4th request must queue on cn-a rather than waking cn-b.
-	type res struct {
-		uid string
-		err error
+	// A 4th request must use cn-b (free) instead of queueing on cn-a.
+	ctx4, cancel4 := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel4()
+	l4, code, err := pool.Acquire(ctx4, cfg, Input{Secret: "s1", Realm: "cn", Model: "m1", Session: "d"}, nil)
+	if err != nil || code != 200 || l4.Account.UID != "cn-b" {
+		t.Fatalf("4th request should use cn-b, got code=%d err=%v", code, err)
 	}
-	done := make(chan res, 1)
-	go func() {
-		l, _, e := pool.Acquire(context.Background(), cfg, Input{Secret: "s1", Realm: "cn", Model: "m1", Session: "d"}, nil)
-		if e != nil {
-			done <- res{err: e}
-			return
-		}
-		uid := l.Account.UID
-		l.Release(200)
-		done <- res{uid: uid}
-	}()
+	l4.Release(200)
 
-	select {
-	case got := <-done:
-		t.Fatalf("4th request should have waited while cn-a is at cap 3, got %+v", got)
-	case <-time.After(60 * time.Millisecond):
-	}
-
-	// Releasing one slot allows the 4th request to run on cn-a.
+	// The pin moved to cn-b when it served the overflow session; once cn-a
+	// frees a slot, the next sequential request stays on the new pin (cn-b).
 	held[0].Release(200)
-	got := <-done
-	if got.err != nil || got.uid != "cn-a" {
-		t.Fatalf("expected 4th request to run on cn-a after release, got %+v", got)
+	l5, code, err := pool.Acquire(context.Background(), cfg, Input{Secret: "s1", Realm: "cn", Model: "m1", Session: "e"}, nil)
+	if err != nil || code != 200 || l5.Account.UID != "cn-b" {
+		t.Fatalf("expected next request on the new pin cn-b, got code=%d err=%v", code, err)
 	}
+	l5.Release(200)
 	held[1].Release(200)
 	held[2].Release(200)
 }

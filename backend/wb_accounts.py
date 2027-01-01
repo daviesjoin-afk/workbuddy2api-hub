@@ -7871,8 +7871,15 @@ class AccountPool(object):
             return dict(self._slow_active)
 
     def pick_slow_mode(self, realm=None, exclude=None, model=None, allowed=None,
-                       scope=None, prefer_expiring=False):
-        """Stick to one healthy account per realm; rotate only when it is limited."""
+                       scope=None, prefer_expiring=False, prefer_uid=None):
+        """Slow-mode pick: one session per account, not one account per realm.
+
+        ``prefer_uid`` (the conversation's session-affinity account) wins when
+        it is eligible. Otherwise the locked account is preferred, and when the
+        caller excluded it because its in-flight slots are full, the picker
+        rotates to the next healthy peer. Only a limited account stays skipped
+        until the next request; a busy peer is simply not selected for this one.
+        """
         exclude = set(exclude or ())
         rkey = str(realm or "").strip().lower()
         with self._lock:
@@ -7892,6 +7899,12 @@ class AccountPool(object):
             if float(getattr(acct, "degrade_until", 0.0) or 0.0) > now_ts:
                 return False
             return bool(acct.ready(model=model))
+
+        preferred = str(prefer_uid or "").strip()
+        if preferred:
+            for acct in snapshot:
+                if acct.uid == preferred and _eligible(acct):
+                    return acct
 
         prev_idx = -1
         for i, acct in enumerate(snapshot):

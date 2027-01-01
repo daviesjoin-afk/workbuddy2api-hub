@@ -3602,13 +3602,13 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     '探活失败: ': 'Probe failed: ',
     '单账号并发上限（1–100）': 'Max concurrency per account (1–100)',
     '单账号并发上限需为 1–100 的整数': 'Max concurrency per account must be an integer between 1 and 100',
-    '已启用慢速模式：所选渠道固定单账号、并发 ≤ ': 'Slow Mode enabled: single account, concurrency ≤ ',
+    '已启用慢速模式：所选渠道按账号分散会话、单账号并发 ≤ ': 'Slow Mode enabled: one session per account, per-account concurrency ≤ ',
     '已关闭慢速模式': 'Slow Mode disabled',
     '请至少选择一个要开启慢速模式的渠道': 'Select at least one channel for Slow Mode',
-    '针对选定渠道固定只使用 1 个健康账号、单连接，并按自定义上限限制单账号并发；仅在当前账号触发限流/冷却/额度耗尽或不可用时，才自动切换到下一个账号。': 'Pins selected channels to 1 healthy account with a single connection and a custom per-account concurrency cap; switches only when the active account hits a limit, cooldown, quota exhaustion, or error.',
-    '当前锁定账号：': 'Active locked account(s): ',
+    '针对选定渠道，每个账号同时只服务 1 个会话（并发按自定义上限限制）、单连接；首选账号已有会话在跑时，新会话会分配到下一个空闲的健康账号；只有全部可用账号都占满时才排队等待/提示繁忙。': 'For selected channels, each account serves one session at a time (up to the custom per-account concurrency cap) over a single connection; when the preferred account is busy, a new session goes to the next free healthy account. Requests wait or report busy only after every usable account is full.',
+    '当前首选账号：': 'Preferred account(s): ',
     '暂无锁定（等待首个请求）': 'None locked yet (awaiting first request)',
-    '启用慢速模式后，所选渠道不会跨多个账号轮询或并发分发：请求繁忙时会排队等待当前锁定账号，只有该账号触发限流/冷却/额度耗尽/401/不可用时才会切换到下一个可用账号并重新锁定。未勾选的渠道不受影响。': 'While Slow Mode is enabled, selected channels do not round-robin or spread concurrent requests across accounts. Busy requests wait for the active account and only switch when it hits a limit, cooldown, quota exhaustion, 401, or error. Unselected channels are unaffected.',
+    '启用慢速模式后，所选渠道按账号分散会话、单账号同时只跑 1 个会话（或上面设置的上限），不会把多个会话叠在同一个账号上：新的会话请求会落到下一个空闲的健康账号并沿用该账号；同一会话尽量留在原账号。只有所有可用账号都占满时才会排队等待，超过等待时间才报繁忙。账号触发限流/冷却/额度耗尽/401 时仍自动切换到下一个健康账号。未勾选的渠道不受影响。': 'While Slow Mode is enabled, selected channels spread sessions across accounts: each account serves one session at a time (or the cap above), never stacking multiple sessions on the same account. A new session goes to the next free healthy account and stays with it; a conversation keeps its account when possible. Requests wait only after every usable account is full, and report busy after the wait budget. Accounts still rotate automatically on rate limits, cooldowns, quota exhaustion, 401, or errors. Unselected channels are unaffected.',
     'WorkBuddy 国内版': 'WorkBuddy CN',
     'WorkBuddy 国际版': 'WorkBuddy Intl',
     '小浣熊': 'Raccoon',
@@ -7141,13 +7141,13 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     "探活失败: ": "探活失敗: ",
     "单账号并发上限（1–100）": "單帳號並發上限（1–100）",
     "单账号并发上限需为 1–100 的整数": "單帳號並發上限需為 1–100 的整數",
-    "已启用慢速模式：所选渠道固定单账号、并发 ≤ ": "已啟用慢速模式：所選渠道固定單帳號、並發 ≤ ",
+    "已启用慢速模式：所选渠道按账号分散会话、单账号并发 ≤ ": "已啟用慢速模式：所選渠道按帳號分散會話、單帳號並發 ≤ ",
     "已关闭慢速模式": "已關閉慢速模式",
     "请至少选择一个要开启慢速模式的渠道": "請至少選擇一個要開啟慢速模式的渠道",
-    "针对选定渠道固定只使用 1 个健康账号、单连接，并按自定义上限限制单账号并发；仅在当前账号触发限流/冷却/额度耗尽或不可用时，才自动切换到下一个账号。": "針對選定渠道固定只使用 1 個健康帳號、單連線，並按自訂上限限制單帳號並發；僅在目前帳號觸發限流/冷卻/額度耗盡或不可用時，才自動切換到下一個帳號。",
-    "当前锁定账号：": "目前鎖定帳號：",
+    "针对选定渠道，每个账号同时只服务 1 个会话（并发按自定义上限限制）、单连接；首选账号已有会话在跑时，新会话会分配到下一个空闲的健康账号；只有全部可用账号都占满时才排队等待/提示繁忙。": "針對選定渠道，每個帳號同時只服務 1 個會話（並發按自訂上限限制）、單連線；首選帳號已有會話在跑時，新會話會分配到下一個空閒的健康帳號；只有全部可用帳號都佔滿時才排隊等待/提示繁忙。",
+    "当前首选账号：": "目前首選帳號：",
     "暂无锁定（等待首个请求）": "暫無鎖定（等待首個請求）",
-    "启用慢速模式后，所选渠道不会跨多个账号轮询或并发分发：请求繁忙时会排队等待当前锁定账号，只有该账号触发限流/冷却/额度耗尽/401/不可用时才会切换到下一个可用账号并重新锁定。未勾选的渠道不受影响。": "啟用慢速模式後，所選渠道不會跨多個帳號輪詢或並發分發：請求繁忙時會排隊等待目前鎖定帳號，只有該帳號觸發限流/冷卻/額度耗盡/401/不可用時才會切換到下一個可用帳號並重新鎖定。未勾選的渠道不受影響。",
+    "启用慢速模式后，所选渠道按账号分散会话、单账号同时只跑 1 个会话（或上面设置的上限），不会把多个会话叠在同一个账号上：新的会话请求会落到下一个空闲的健康账号并沿用该账号；同一会话尽量留在原账号。只有所有可用账号都占满时才会排队等待，超过等待时间才报繁忙。账号触发限流/冷却/额度耗尽/401 时仍自动切换到下一个健康账号。未勾选的渠道不受影响。": "啟用慢速模式後，所選渠道按帳號分散會話、單帳號同時只跑 1 個會話（或上面設定的上限），不會把多個會話疊在同一個帳號上：新的會話請求會落到下一個空閒的健康帳號並沿用該帳號；同一會話盡量留在原帳號。只有所有可用帳號都佔滿時才會排隊等待，超過等待時間才報繁忙。帳號觸發限流/冷卻/額度耗盡/401 時仍自動切換到下一個健康帳號。未勾選的渠道不受影響。",
     "WorkBuddy 国内版": "WorkBuddy 國內版",
     "WorkBuddy 国际版": "WorkBuddy 國際版",
     "小浣熊": "小浣熊",
@@ -16531,7 +16531,7 @@ html[data-ui="next"] #pageSettings .next-settings-group.active .next-settings-gr
           <div>
             <h2 class="tw-section-title">慢速模式 <em id="setSlowModeState"></em></h2>
             <div class="tw-help">
-              针对选定渠道固定只使用 1 个健康账号、单连接，并按自定义上限限制单账号并发；仅在当前账号触发限流/冷却/额度耗尽或不可用时，才自动切换到下一个账号。
+              针对选定渠道，每个账号同时只服务 1 个会话（并发按自定义上限限制）、单连接；首选账号已有会话在跑时，新会话会分配到下一个空闲的健康账号；只有全部可用账号都占满时才排队等待/提示繁忙。
             </div>
           </div>
           <div class="tw-form-actions">
@@ -16573,7 +16573,7 @@ html[data-ui="next"] #pageSettings .next-settings-group.active .next-settings-gr
         <details class="setting-help">
           <summary>功能说明</summary>
           <div class="tw-help">
-            启用慢速模式后，所选渠道不会跨多个账号轮询或并发分发：请求繁忙时会排队等待当前锁定账号，只有该账号触发限流/冷却/额度耗尽/401/不可用时才会切换到下一个可用账号并重新锁定。未勾选的渠道不受影响。
+            启用慢速模式后，所选渠道按账号分散会话、单账号同时只跑 1 个会话（或上面设置的上限），不会把多个会话叠在同一个账号上：新的会话请求会落到下一个空闲的健康账号并沿用该账号；同一会话尽量留在原账号。只有所有可用账号都占满时才会排队等待，超过等待时间才报繁忙。账号触发限流/冷却/额度耗尽/401 时仍自动切换到下一个健康账号。未勾选的渠道不受影响。
           </div>
         </details>
       </section>
@@ -34097,7 +34097,7 @@ function applySlowModeSettings(cfg, activeMap){
     const map = (activeMap && typeof activeMap === 'object') ? activeMap : {};
     const parts = Object.keys(map).filter(k => map[k]).map(k => k + ':' + map[k]);
     lockedEl.textContent = enabled
-      ? ('当前锁定账号：' + (parts.length ? parts.join('，') : '暂无锁定（等待首个请求）'))
+      ? ('当前首选账号：' + (parts.length ? parts.join('，') : '暂无锁定（等待首个请求）'))
       : '';
   }
 }
@@ -34146,7 +34146,7 @@ async function saveSlowMode(btn){
         prefer_expiring: preferExpiring,
       }
     });
-    toast(enabled ? ('已启用慢速模式：所选渠道固定单账号、并发 ≤ ' + maxConcurrent) : '已关闭慢速模式', 'ok');
+    toast(enabled ? ('已启用慢速模式：所选渠道按账号分散会话、单账号并发 ≤ ' + maxConcurrent) : '已关闭慢速模式', 'ok');
     loadSettings();
   } catch(e) {
     toast('保存失败: ' + e.message, 'bad');

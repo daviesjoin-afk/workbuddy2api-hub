@@ -136,25 +136,34 @@ class TextPool(object):
                 model=model, page=page, allowed=allowed)
 
     def pick_slow_mode(self, realm=None, exclude=None, model=None, allowed=None,
-                       prefer_expiring=False):
-        """Slow-mode pick: stay on one account until it is limited."""
+                       prefer_expiring=False, prefer_uid=None):
+        """Slow-mode pick: one account per session, rotate when it is full."""
         if self.pool is None:
             return None
         scope = scope_mod.SCOPE_TEXT if scope_mod.separation_enabled() else None
         if scope is not None and not scope_mod.entry_allows(scope):
             return None
         if hasattr(self.pool, "pick_slow_mode"):
-            try:
-                return self.pool.pick_slow_mode(
-                    realm=realm, exclude=exclude, model=model,
-                    allowed=allowed, scope=scope,
-                    prefer_expiring=prefer_expiring)
-            except TypeError as exc:
-                if "unexpected keyword argument" not in str(exc):
-                    raise
-                return self.pool.pick_slow_mode(
-                    realm=realm, exclude=exclude, model=model,
-                    allowed=allowed, scope=scope)
+            kwargs = dict(realm=realm, exclude=exclude, model=model,
+                          allowed=allowed, scope=scope,
+                          prefer_expiring=prefer_expiring)
+            if prefer_uid:
+                kwargs["prefer_uid"] = prefer_uid
+            while True:
+                try:
+                    return self.pool.pick_slow_mode(**kwargs)
+                except TypeError as exc:
+                    if "unexpected keyword argument" not in str(exc):
+                        raise
+                    message = str(exc)
+                    dropped = False
+                    for key in ("prefer_uid", "prefer_expiring"):
+                        if key in kwargs and key in message:
+                            kwargs.pop(key)
+                            dropped = True
+                            break
+                    if not dropped:
+                        raise
         return self.pick(realm=realm, exclude=exclude, model=model, allowed=allowed)
 
     def pick_for_session(self, realm=None, session_key=None, exclude=None,

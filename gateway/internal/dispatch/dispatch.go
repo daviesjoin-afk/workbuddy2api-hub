@@ -114,18 +114,18 @@ type Key struct {
 }
 
 type Account struct {
-	Schedule      CreditSchedule    `json:"-"`
-	Guard         *CreditGuard      `json:"guard,omitempty"`
-	SourceRealm   string            `json:"source_realm,omitempty"`
-	Signing       map[string]string `json:"signing,omitempty"`
-	UID           string            `json:"uid"`
-	Realm         string            `json:"realm"`
-	PoolScope     string            `json:"pool_scope,omitempty"`
-	URL           string            `json:"url"`
-	Proxy         string            `json:"proxy"`
-	Headers       map[string]string `json:"headers"`
-	Enabled       bool              `json:"enabled"`
-	Models        []string          `json:"models"`
+	Schedule    CreditSchedule    `json:"-"`
+	Guard       *CreditGuard      `json:"guard,omitempty"`
+	SourceRealm string            `json:"source_realm,omitempty"`
+	Signing     map[string]string `json:"signing,omitempty"`
+	UID         string            `json:"uid"`
+	Realm       string            `json:"realm"`
+	PoolScope   string            `json:"pool_scope,omitempty"`
+	URL         string            `json:"url"`
+	Proxy       string            `json:"proxy"`
+	Headers     map[string]string `json:"headers"`
+	Enabled     bool              `json:"enabled"`
+	Models      []string          `json:"models"`
 	// AllowUnlistedChat allows WorkBuddy cn/intl chat accounts to serve chat
 	// model IDs omitted from the cached /v1/models catalog (e.g. hy4flash-free
 	// or newly launched promo models), matching Python classic kernel behavior
@@ -136,10 +136,10 @@ type Account struct {
 	Priority          int             `json:"priority"`
 	CachedRemain      *float64        `json:"-"`
 	CachedUpdated     float64         `json:"-"`
-	WarmupUntil   int64             `json:"warmup_until,omitempty"`
-	Expires       int64             `json:"expires"`
-	Weight        int               `json:"weight,omitempty"`
-	MaxConcurrent int               `json:"max_concurrent,omitempty"`
+	WarmupUntil       int64           `json:"warmup_until,omitempty"`
+	Expires           int64           `json:"expires"`
+	Weight            int             `json:"weight,omitempty"`
+	MaxConcurrent     int             `json:"max_concurrent,omitempty"`
 	// HourlyLimit is a rolling 1-hour budget of *successful* upstream calls.
 	// Some vendors (e.g. Raccoon) park an entire account once its rolling
 	// window crosses a fixed count, so staying under it is the only safe way
@@ -695,6 +695,31 @@ func (p *Pool) pickSlow(accounts []Account, in Input, id sessionID, limit int, n
 	if len(accounts) == 0 {
 		return nil, 0, false
 	}
+	// A conversation's bound account wins over the slow-mode pin while it is
+	// healthy and has a free slot: keep its prefix cache across turns.
+	if available && in.Session != "" {
+		if e := p.sessions[id]; e != nil {
+			for _, b := range e.Value.(*history).entries {
+				if !b.until.After(now) {
+					continue
+				}
+				for i := range accounts {
+					a := &accounts[i]
+					if a.UID != b.uid {
+						continue
+					}
+					limited, _, _ := p.slowAccountLimited(a, in, id, now)
+					if limited {
+						break
+					}
+					if p.accounts[a.UID] >= slow.EffectiveLimit(limit, a.MaxConcurrent) {
+						break
+					}
+					return a, 0, true
+				}
+			}
+		}
+	}
 	rkey := strings.ToLower(strings.TrimSpace(in.Realm))
 	pinned := p.slowActive[rkey]
 	prevIdx := -1
@@ -707,11 +732,12 @@ func (p *Pool) pickSlow(accounts []Account, in Input, id sessionID, limit int, n
 		limited, _, _ := p.slowAccountLimited(a, in, id, now)
 		if !limited {
 			accLimit := slow.EffectiveLimit(limit, a.MaxConcurrent)
-			if p.accounts[a.UID] >= accLimit {
-				// Stay locked on the healthy pinned account and wait in queue.
-				return nil, 0, true
+			if p.accounts[a.UID] < accLimit {
+				return a, 0, true
 			}
-			return a, 0, true
+			// Healthy but already serving its session(s): one session per
+			// account. Fall through to rotate to a free peer instead of
+			// queueing on this one.
 		}
 		break
 	}
